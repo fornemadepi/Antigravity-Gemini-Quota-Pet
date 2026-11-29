@@ -98,6 +98,102 @@ function spawnParticles(syms = ['✦', '✧', '★', '♡'], cols = ['#a78bfa', 
   }
 }
 
+// WebGL Head-Only Gentle Sway Mesh for Side-Pane 'pat' mode
+const MESH_COLS = 16;
+const MESH_ROWS = 24;
+let gl = null, glProg = null, glPosBuf = null, glIdxBuf = null, glTex = null, glReady = false, glIdxCnt = 0;
+const meshPos = new Float32Array((MESH_COLS + 1) * (MESH_ROWS + 1) * 2);
+
+function initSidePaneHeadMesh() {
+  const cvs = document.getElementById('pet-mesh-canvas');
+  if (!cvs || !SPRITES.pat) return;
+  const img = new Image();
+  img.onload = () => {
+    gl = cvs.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: true });
+    if (!gl) return;
+    cvs.width = img.naturalWidth;
+    cvs.height = img.naturalHeight;
+    gl.viewport(0, 0, img.naturalWidth, img.naturalHeight);
+    const compile = (t, s) => { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; };
+    glProg = gl.createProgram();
+    gl.attachShader(glProg, compile(gl.VERTEX_SHADER, 'attribute vec2 a_pos,a_uv;varying vec2 v_uv;void main(){gl_Position=vec4(a_pos.x*2.0-1.0,1.0-a_pos.y*2.0,0.0,1.0);v_uv=a_uv;}'));
+    gl.attachShader(glProg, compile(gl.FRAGMENT_SHADER, 'precision mediump float;varying vec2 v_uv;uniform sampler2D u_tex;void main(){gl_FragColor=texture2D(u_tex,v_uv);}'));
+    gl.linkProgram(glProg);
+    gl.useProgram(glProg);
+
+    const uvs = new Float32Array((MESH_COLS + 1) * (MESH_ROWS + 1) * 2);
+    let p = 0;
+    for (let r = 0; r <= MESH_ROWS; r++) for (let c = 0; c <= MESH_COLS; c++) { uvs[p++] = c / MESH_COLS; uvs[p++] = r / MESH_ROWS; }
+    const idx = [];
+    for (let r = 0; r < MESH_ROWS; r++) for (let c = 0; c < MESH_COLS; c++) {
+      const i0 = r * (MESH_COLS + 1) + c, i1 = i0 + 1, i2 = i0 + (MESH_COLS + 1), i3 = i2 + 1;
+      idx.push(i0, i2, i1, i1, i2, i3);
+    }
+    glIdxCnt = idx.length;
+    glPosBuf = gl.createBuffer();
+    const uvBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, uvs, gl.STATIC_DRAW);
+    const aUv = gl.getAttribLocation(glProg, 'a_uv');
+    gl.enableVertexAttribArray(aUv);
+    gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 0, 0);
+    glIdxBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, glIdxBuf);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    glTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, glTex);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLIED_ALPHA_WEBGL, true);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    glReady = true;
+  };
+  img.src = SPRITES.pat;
+}
+
+function renderSidePaneHeadSway(angleRad, dipY) {
+  const cvs = document.getElementById('pet-mesh-canvas');
+  if (!glReady || !gl || !cvs) return false;
+  const aspect = cvs.width / cvs.height;
+  let ptr = 0;
+  for (let r = 0; r <= MESH_ROWS; r++) {
+    const v = r / MESH_ROWS;
+    for (let c = 0; c <= MESH_COLS; c++) {
+      const u = c / MESH_COLS;
+      let w = 0;
+      if (v <= 0.415) w = 1;
+      else {
+        const sf = Math.min(1, Math.max(0, (Math.abs(u - 0.5) - 0.14) / 0.16));
+        const endV = 0.485 + sf * 0.105;
+        if (v < endV) { const t = (v - 0.415) / (endV - 0.415); w = 1 - (3 * t * t - 2 * t * t * t); }
+      }
+      if (w <= 0.0001) { meshPos[ptr++] = u; meshPos[ptr++] = v; }
+      else {
+        const a = angleRad * w, ca = Math.cos(a), sa = Math.sin(a);
+        const dx = (u - 0.5) * aspect, dy = v - 0.465;
+        meshPos[ptr++] = 0.5 + (dx * ca - dy * sa) / aspect;
+        meshPos[ptr++] = 0.465 + (dx * sa + dy * ca) + dipY * w;
+      }
+    }
+  }
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.useProgram(glProg);
+  gl.bindBuffer(gl.ARRAY_BUFFER, glPosBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, meshPos, gl.DYNAMIC_DRAW);
+  const aPos = gl.getAttribLocation(glProg, 'a_pos');
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+  gl.bindTexture(gl.TEXTURE_2D, glTex);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, glIdxBuf);
+  gl.drawElements(gl.TRIANGLES, glIdxCnt, gl.UNSIGNED_SHORT, 0);
+  return true;
+}
+
 // 60fps Choreographed Animation Loop for Side-Pane Pet
 const anim = {
   mode: 'idle',
@@ -128,6 +224,12 @@ function startAction(mode) {
     anim.duration = 1700;
     playActionSound('tantrum');
     spawnParticles(['💢', '💫', '✦'], ['#f87171', '#fbbf24', '#a78bfa'], 5);
+  } else if (mode === 'tail') {
+    anim.duration = 1250;
+    playActionSound('jump');
+    spawnParticles(['!', '♡', '✦'], ['#fb7185', '#f472b6', '#c084fc'], 6);
+    document.getElementById('quote-txt').textContent = '呀！尾巴超敏感的，不许偷摸尾巴喵 >///<';
+    showCard(3);
   }
 }
 
@@ -150,6 +252,8 @@ function tickSidePaneAnim(now) {
 
   let tx = 0, ty = 0, rot = 0, sx = 1, sy = 1;
   let pose = resolveBasePose();
+  let useMesh = false;
+  const meshCvs = document.getElementById('pet-mesh-canvas');
 
   if (anim.mode === 'idle') {
     const b = Math.sin(now * 0.0022);
@@ -160,10 +264,23 @@ function tickSidePaneAnim(now) {
   } else if (anim.mode === 'pat') {
     pose = SPRITES.pat ? 'pat' : 'happy';
     const env = Math.sin(p * Math.PI);
-    const w = Math.sin(elapsed * 0.011);
-    tx = w * 5 * env;
-    ty = Math.abs(w) * 3 * env;
-    rot = w * 6.5 * env;
+    const w = Math.sin(elapsed * 0.0085);
+    if (SPRITES.pat && renderSidePaneHeadSway((w * 3.4 * Math.PI * env) / 180, Math.abs(w) * 0.0032 * env)) {
+      useMesh = true;
+      ty = Math.sin(now * 0.0022) * 1.2 - 1;
+    } else {
+      rot = w * 2.5 * env;
+    }
+  } else if (anim.mode === 'tail') {
+    if (p < 0.44) {
+      const arc = Math.sin((p / 0.44) * Math.PI);
+      pose = SPRITES.dangling ? 'dangling' : 'happy';
+      ty = -20 * arc;
+    } else {
+      const u = (p - 0.44) / 0.56;
+      pose = SPRITES.pat ? 'pat' : 'wink';
+      tx = Math.sin(u * Math.PI * 4) * 3 * (1 - u);
+    }
   } else if (anim.mode === 'jump') {
     if (p < 0.15) {
       const e = Math.sin(((p / 0.15) * Math.PI) / 2);
@@ -201,6 +318,10 @@ function tickSidePaneAnim(now) {
 
   const targetSrc = SPRITES[pose] || SPRITES.idle;
   if (targetSrc && img.src !== targetSrc) img.src = targetSrc;
+  if (meshCvs) {
+    img.style.display = useMesh ? 'none' : 'block';
+    meshCvs.style.display = useMesh ? 'block' : 'none';
+  }
 
   mover.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) rotate(${rot.toFixed(1)}deg) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`;
   if (shadow) {
@@ -294,11 +415,12 @@ app.onhostcontextchanged = (ctx) => {
 };
 
 async function init() {
+  initSidePaneHeadMesh();
   requestAnimationFrame(tickSidePaneAnim);
 
   document.getElementById('pet-hit').addEventListener('click', async (e) => {
     const now = performance.now();
-    state.recentClicks = state.recentClicks.filter((t) => now - t < 2300);
+    state.recentClicks = state.recentClicks.filter((t) => now - t < 2100);
     state.recentClicks.push(now);
 
     if (state.recentClicks.length >= 4) {
@@ -306,14 +428,15 @@ async function init() {
       startAction('tantrum');
     } else {
       const rect = e.currentTarget.getBoundingClientRect();
+      const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
       const relY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
-      if (relY < 0.38) {
-        startAction('pat');
-      } else {
-        const seq = ['jump', 'wink', 'magic'];
-        startAction(seq[state.actionCycleIdx % seq.length]);
-        state.actionCycleIdx += 1;
-      }
+      // Side-pane sprite has scaleX(-1), so unflipped charX = 1 - relX
+      const charX = 1 - relX;
+      if (relY < 0.28) startAction('pat');
+      else if (relY < 0.48) startAction('wink');
+      else if (charX > 0.68 && relY < 0.86) startAction('tail');
+      else if (relY < 0.73) startAction('magic');
+      else startAction('jump');
     }
     try {
       const res = await app.callServerTool({ name: 'get_live_quota', arguments: {} });

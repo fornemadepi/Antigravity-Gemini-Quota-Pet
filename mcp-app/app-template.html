@@ -174,11 +174,12 @@
 <body>
   <div class="stage-box">
     <div class="stage-inner">
-      <div id="pet-hit" class="pet-hit" title="摸头顶撒娇 · 点身体切换欢呼跳/比耶/星光施法！">
+      <div id="pet-hit" class="pet-hit" title="点不同部位触发专属动作：摸头顶、点脸颊、点胸口星石、摸尾巴、点小皮鞋！">
         <div id="pet-shadow" style="position:absolute;bottom:2px;left:50%;width:92px;height:14px;margin-left:-46px;border-radius:50%;background:radial-gradient(ellipse,rgba(14,12,38,0.42) 0%,transparent 72%);pointer-events:none"></div>
         <div id="particles" style="position:absolute;inset:0;pointer-events:none;z-index:30"></div>
         <div id="sprite-mover" class="sprite-mover" style="animation:none;transform-origin:50% 94%">
           <img id="pet-img" class="pet-img" alt="Gemini" />
+          <canvas id="pet-mesh-canvas" class="pet-img" style="display:none"></canvas>
         </div>
       </div>
 
