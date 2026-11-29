@@ -93,7 +93,7 @@ function persistSettings() {
 function getAvailableSprites() {
   const spriteDir = path.join(__dirname, '..', 'assets', 'sprites');
   const map = {};
-  for (const name of ['idle', 'happy', 'low', 'sleep']) {
+  for (const name of ['idle', 'happy', 'low', 'sleep', 'pat', 'wink', 'magic', 'dangling']) {
     const file = path.join(spriteDir, `gemini-${name}.png`);
     if (fs.existsSync(file)) {
       map[name] = `../../assets/sprites/gemini-${name}.png`;
@@ -452,13 +452,19 @@ function buildContextMenuTemplate() {
       })),
     },
     {
-      label: '🎭 切换猫娘表情预览',
+      label: '🎭 互动动作与表情预览',
       submenu: [
-        { label: '✨ 自动随额度切换 (默认)', click: () => petWindow?.webContents.send('trigger-action', 'expr:auto') },
-        { label: '😺 待机思考 (原图)', click: () => petWindow?.webContents.send('trigger-action', 'expr:idle') },
-        { label: '🌟 开心元气', click: () => petWindow?.webContents.send('trigger-action', 'expr:happy') },
-        { label: '🥺 额度告急委屈', click: () => petWindow?.webContents.send('trigger-action', 'expr:low') },
-        { label: '💤 休眠打盹', click: () => petWindow?.webContents.send('trigger-action', 'expr:sleep') },
+        { label: '✨ 播放动作：摸头撒娇 (Head-Pat)', click: () => petWindow?.webContents.send('trigger-action', 'act:pat') },
+        { label: '🎉 播放动作：元气欢呼跳 (Cheer Jump)', click: () => petWindow?.webContents.send('trigger-action', 'act:jump') },
+        { label: '😉 播放动作：歪头眨眼比耶 (Wink Pose)', click: () => petWindow?.webContents.send('trigger-action', 'act:wink') },
+        { label: '🔮 播放动作：双子星悬浮施法 (Star Magic)', click: () => petWindow?.webContents.send('trigger-action', 'act:magic') },
+        { label: '💫 播放动作：连戳跺脚抗议 (Combo Stomp)', click: () => petWindow?.webContents.send('trigger-action', 'act:tantrum') },
+        { type: 'separator' },
+        { label: '🔄 状态模式：自动随额度切换 (默认)', click: () => petWindow?.webContents.send('trigger-action', 'expr:auto') },
+        { label: '😺 锁定状态：待机思考', click: () => petWindow?.webContents.send('trigger-action', 'expr:idle') },
+        { label: '🌟 锁定状态：开心元气', click: () => petWindow?.webContents.send('trigger-action', 'expr:happy') },
+        { label: '🥺 锁定状态：额度告急委屈', click: () => petWindow?.webContents.send('trigger-action', 'expr:low') },
+        { label: '💤 锁定状态：休眠打盹', click: () => petWindow?.webContents.send('trigger-action', 'expr:sleep') },
       ],
     },
     {
