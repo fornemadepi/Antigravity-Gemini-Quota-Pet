@@ -69,6 +69,22 @@ function launchElectronDesktopPet() {
       message: `未找到 Electron 运行时，请先在项目目录执行 npm install: ${electronBin}`,
     };
   }
+  if (process.platform === 'win32') {
+    try {
+      const { execFileSync } = require('child_process');
+      execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-WindowStyle',
+          'Hidden',
+          '-Command',
+          'Get-Process -Name electron -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "*antigravity-gemini-pet*" } | Stop-Process -Force -ErrorAction SilentlyContinue',
+        ],
+        { timeout: 3000, windowsHide: true }
+      );
+    } catch (_) {}
+  }
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const child = spawn(electronBin, [petDir], {
@@ -79,7 +95,7 @@ function launchElectronDesktopPet() {
     env,
   });
   child.unref();
-  return { ok: true, pid: child.pid, message: '已在桌面右下角启动独立透明 Gemini 猫娘桌宠！' };
+  return { ok: true, pid: child.pid, message: '已在桌面右下角启动全新多动作版 Gemini 猫娘桌宠！' };
 }
 
 const server = new Server(

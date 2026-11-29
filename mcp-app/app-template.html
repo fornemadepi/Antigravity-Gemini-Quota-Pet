@@ -174,9 +174,10 @@
 <body>
   <div class="stage-box">
     <div class="stage-inner">
-      <div id="pet-hit" class="pet-hit" title="左键戳猫娘互动并刷新额度">
+      <div id="pet-hit" class="pet-hit" title="摸头顶撒娇 · 点身体切换欢呼跳/比耶/星光施法！">
+        <div id="pet-shadow" style="position:absolute;bottom:2px;left:50%;width:92px;height:14px;margin-left:-46px;border-radius:50%;background:radial-gradient(ellipse,rgba(14,12,38,0.42) 0%,transparent 72%);pointer-events:none"></div>
         <div id="particles" style="position:absolute;inset:0;pointer-events:none;z-index:30"></div>
-        <div id="sprite-mover" class="sprite-mover">
+        <div id="sprite-mover" class="sprite-mover" style="animation:none;transform-origin:50% 94%">
           <img id="pet-img" class="pet-img" alt="Gemini" />
         </div>
       </div>
@@ -261,13 +262,18 @@
         <option value="fiveHour">⚡ 5小时剩余额度</option>
         <option value="weekly">📅 本周剩余额度</option>
       </select>
-      <span>表情:</span>
+      <span>动作/表情:</span>
       <select id="sel-expr">
-        <option value="auto">自动</option>
-        <option value="idle">待机</option>
-        <option value="happy">开心</option>
-        <option value="low">告急</option>
-        <option value="sleep">打盹</option>
+        <option value="auto">自动状态</option>
+        <option value="act:pat">✨ 摸头撒娇</option>
+        <option value="act:jump">🎉 欢呼跳跃</option>
+        <option value="act:wink">😉 眨眼比耶</option>
+        <option value="act:magic">🔮 悬浮施法</option>
+        <option value="act:tantrum">💫 跺脚抗议</option>
+        <option value="idle">锁定:待机</option>
+        <option value="happy">锁定:开心</option>
+        <option value="low">锁定:告急</option>
+        <option value="sleep">锁定:打盹</option>
       </select>
     </div>
   </div>
