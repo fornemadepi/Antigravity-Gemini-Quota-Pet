@@ -281,7 +281,7 @@ body {
   max-width: 186px;
 }
 
-/* 漫画气泡引导小圆点（默认朝向右下角的猫娘头顶） */
+/* 漫画气泡引导小圆点 */
 .thought-trail {
   position: relative;
   height: 30px;
@@ -311,27 +311,57 @@ body {
   top: 19px;
 }
 
-/* 角色立绘区域（默认靠右下） */
+/* 角色立绘舞台（默认靠右下，加宽留出跳跃/侧跳/摆锤空间） */
 .character-stage {
   position: absolute;
-  right: 8px;
+  right: 4px;
   bottom: 4px;
-  width: 215px;
-  height: 272px;
+  width: 230px;
+  height: 290px;
   z-index: 10;
   display: flex;
   align-items: flex-end;
   justify-content: center;
+  pointer-events: none;
 }
 
+/* 独立地面投影：腾空跳跃/施法悬浮时自动缩小变淡，增强真实空间感 */
+.ground-shadow {
+  position: absolute;
+  bottom: 4px;
+  left: 50%;
+  width: 108px;
+  height: 18px;
+  margin-left: -54px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(16, 14, 42, 0.42) 0%, rgba(16, 14, 42, 0) 72%);
+  pointer-events: none;
+  z-index: 1;
+  will-change: transform, opacity;
+}
+
+/* 60fps 魔法阵 / 落地涟漪 / 摸头光晕特效画布 */
+.fx-canvas {
+  position: absolute;
+  inset: 0;
+  width: 230px;
+  height: 290px;
+  pointer-events: none;
+  z-index: 15;
+}
+
+/* 由 JS 60fps 物理与关键帧引擎实时驱动位移、旋转、惯性摆锤 */
 .sprite-mover {
-  width: 100%;
-  height: 100%;
+  position: relative;
+  width: 215px;
+  height: 270px;
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  transform-origin: bottom center;
-  animation: idleFloat 3.6s ease-in-out infinite;
+  transform-origin: 50% 94%;
+  will-change: transform;
+  z-index: 10;
+  pointer-events: auto;
 }
 
 .pet-sprite {
@@ -340,8 +370,8 @@ body {
   object-fit: contain;
   cursor: grab;
   transform-origin: bottom center;
-  filter: drop-shadow(0 6px 14px rgba(22, 18, 56, 0.38));
-  transition: filter 0.2s ease, transform 0.2s ease;
+  filter: drop-shadow(0 5px 12px rgba(22, 18, 56, 0.34));
+  transition: filter 0.2s ease;
 }
 
 .pet-sprite:active {
@@ -350,19 +380,14 @@ body {
 
 .pet-sprite:hover {
   filter:
-    drop-shadow(0 6px 16px rgba(124, 77, 255, 0.48))
-    drop-shadow(0 2px 6px rgba(22, 18, 56, 0.3));
+    drop-shadow(0 6px 15px rgba(124, 77, 255, 0.46))
+    drop-shadow(0 2px 6px rgba(22, 18, 56, 0.28));
 }
 
-/* Q弹果冻按压动画 */
-.sprite-mover.squish {
-  animation: jellySquish 0.52s cubic-bezier(0.25, 1, 0.5, 1);
-}
-
-/* 左侧边缘吸附翻转态（与参考截图左下方站位完全一致！） */
+/* 左侧边缘吸附翻转态 */
 .pet-root.flipped .character-stage {
   right: auto;
-  left: 6px;
+  left: 2px;
 }
 
 .pet-root.flipped .pet-sprite {
@@ -389,7 +414,7 @@ body {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  z-index: 30;
+  z-index: 25;
 }
 
 .star-particle {
@@ -397,35 +422,8 @@ body {
   font-size: 16px;
   font-weight: 900;
   pointer-events: none;
-  animation: floatStar 0.9s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: floatStar 0.92s cubic-bezier(0.16, 1, 0.3, 1) forwards;
   text-shadow: 0 2px 6px rgba(124, 77, 255, 0.45);
-}
-
-@keyframes idleFloat {
-  0%, 100% {
-    transform: translateY(0px) scale(1, 1);
-  }
-  50% {
-    transform: translateY(-4px) scale(1.01, 0.992);
-  }
-}
-
-@keyframes jellySquish {
-  0% {
-    transform: scale(1, 1);
-  }
-  22% {
-    transform: scale(1.16, 0.84) translateY(4px);
-  }
-  48% {
-    transform: scale(0.91, 1.09) translateY(-6px);
-  }
-  72% {
-    transform: scale(1.05, 0.96) translateY(1px);
-  }
-  100% {
-    transform: scale(1, 1) translateY(0);
-  }
 }
 
 @keyframes bubblePop {
@@ -457,10 +455,10 @@ body {
 @keyframes floatStar {
   0% {
     opacity: 1;
-    transform: translate(0, 0) scale(0.6) rotate(0deg);
+    transform: translate(0, 0) scale(0.55) rotate(0deg);
   }
   100% {
     opacity: 0;
-    transform: translate(var(--tx), var(--ty)) scale(1.25) rotate(var(--rot));
+    transform: translate(var(--tx), var(--ty)) scale(1.28) rotate(var(--rot));
   }
 }

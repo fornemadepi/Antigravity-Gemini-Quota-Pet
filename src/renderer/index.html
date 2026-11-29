@@ -18,7 +18,7 @@
           <button id="btn-settings" class="mini-btn" title="打开额度校准与设置">⚙</button>
         </div>
 
-        <!-- 卡片 0：默认核心双额度视图（大肥鱼经典三段式排版） -->
+        <!-- 卡片 0：默认核心双额度视图 -->
         <div id="card-main" class="bubble-card active">
           <div class="bubble-title">
             <span id="main-label">5小时剩余额度：</span>
@@ -28,7 +28,7 @@
           <div id="main-pill" class="bubble-pill">周剩余 --% · ↻ --</div>
         </div>
 
-        <!-- 卡片 1：上一轮对话消耗视图（新对话完成时自动弹出！） -->
+        <!-- 卡片 1：上一轮对话消耗视图 -->
         <div id="card-turn" class="bubble-card">
           <div class="bubble-title">上一轮对话消耗：</div>
           <div id="turn-hero" class="bubble-hero turn-cost">-0.00%</div>
@@ -57,7 +57,7 @@
         <!-- 卡片 3：Gemini 猫娘星语互动台词 -->
         <div id="card-quote" class="bubble-card">
           <div class="quote-tag">✦ Gemini 星语</div>
-          <div id="quote-text" class="quote-text">异色瞳帮你盯紧额度啦，今天想写什么神仙代码喵？</div>
+          <div id="quote-text" class="quote-text">摸摸头顶会撒娇，点身体有不同动作，拎起来还能荡秋千喵✨</div>
         </div>
       </div>
 
@@ -68,8 +68,10 @@
       </div>
     </div>
 
-    <!-- 角色立绘舞台与粒子层 -->
+    <!-- 角色立绘舞台、地面独立投影、60fps 特效画布与粒子层 -->
     <div id="character-stage" class="character-stage">
+      <div id="ground-shadow" class="ground-shadow"></div>
+      <canvas id="fx-canvas" class="fx-canvas" width="230" height="290"></canvas>
       <div id="particle-layer" class="particle-layer"></div>
       <div id="sprite-mover" class="sprite-mover">
         <img
