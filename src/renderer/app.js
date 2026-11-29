@@ -4,6 +4,7 @@
   const bubbleWrap = document.getElementById('bubble-wrap');
   const thoughtBubble = document.getElementById('thought-bubble');
   const petSprite = document.getElementById('pet-sprite');
+  const petMeshCanvas = document.getElementById('pet-mesh-canvas');
   const spriteMover = document.getElementById('sprite-mover');
   const groundShadow = document.getElementById('ground-shadow');
   const fxCanvas = document.getElementById('fx-canvas');
@@ -66,9 +67,180 @@
       if (!preloadedImages.has(url)) {
         const img = new Image();
         img.src = url;
+        if (k === 'pat') {
+          img.addEventListener('load', () => initHeadMeshTexture(img));
+        }
         preloadedImages.set(url, img);
+      } else if (k === 'pat') {
+        const existing = preloadedImages.get(url);
+        if (existing.complete && existing.naturalWidth) initHeadMeshTexture(existing);
       }
     }
+  }
+
+  // =========================================================================
+  // Live2D-style WebGL1 Deformable Mesh for Head-Only Gentle Sway ('pat' mode)
+  // Keeps body, hands, skirt & shoes 100% still while gently rocking ONLY head!
+  // =========================================================================
+  const MESH_COLS = 16;
+  const MESH_ROWS = 24;
+  let gl = null;
+  let glProgram = null;
+  let glPosBuf = null;
+  let glUvBuf = null;
+  let glIdxBuf = null;
+  let glTex = null;
+  let glReady = false;
+  let glIndexCount = 0;
+  const meshPositions = new Float32Array((MESH_COLS + 1) * (MESH_ROWS + 1) * 2);
+
+  function setupHeadWebGL() {
+    if (gl) return;
+    gl = petMeshCanvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: true });
+    if (!gl) return;
+
+    const vsSrc = `
+      attribute vec2 a_pos;
+      attribute vec2 a_uv;
+      varying vec2 v_uv;
+      void main() {
+        gl_Position = vec4(a_pos.x * 2.0 - 1.0, 1.0 - a_pos.y * 2.0, 0.0, 1.0);
+        v_uv = a_uv;
+      }
+    `;
+    const fsSrc = `
+      precision mediump float;
+      varying vec2 v_uv;
+      uniform sampler2D u_tex;
+      void main() {
+        gl_FragColor = texture2D(u_tex, v_uv);
+      }
+    `;
+    const compile = (type, src) => {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      return sh;
+    };
+    glProgram = gl.createProgram();
+    gl.attachShader(glProgram, compile(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(glProgram, compile(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(glProgram);
+    gl.useProgram(glProgram);
+
+    const uvs = new Float32Array((MESH_COLS + 1) * (MESH_ROWS + 1) * 2);
+    let ptr = 0;
+    for (let r = 0; r <= MESH_ROWS; r++) {
+      for (let c = 0; c <= MESH_COLS; c++) {
+        uvs[ptr++] = c / MESH_COLS;
+        uvs[ptr++] = r / MESH_ROWS;
+      }
+    }
+
+    const indices = [];
+    for (let r = 0; r < MESH_ROWS; r++) {
+      for (let c = 0; c < MESH_COLS; c++) {
+        const i0 = r * (MESH_COLS + 1) + c;
+        const i1 = i0 + 1;
+        const i2 = i0 + (MESH_COLS + 1);
+        const i3 = i2 + 1;
+        indices.push(i0, i2, i1, i1, i2, i3);
+      }
+    }
+    glIndexCount = indices.length;
+
+    glPosBuf = gl.createBuffer();
+    glUvBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, glUvBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, uvs, gl.STATIC_DRAW);
+
+    const aUv = gl.getAttribLocation(glProgram, 'a_uv');
+    gl.enableVertexAttribArray(aUv);
+    gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 0, 0);
+
+    glIdxBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, glIdxBuf);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
+
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  }
+
+  function initHeadMeshTexture(img) {
+    setupHeadWebGL();
+    if (!gl || !img.naturalWidth) return;
+    petMeshCanvas.width = img.naturalWidth;
+    petMeshCanvas.height = img.naturalHeight;
+    gl.viewport(0, 0, img.naturalWidth, img.naturalHeight);
+
+    if (!glTex) glTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, glTex);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLIED_ALPHA_WEBGL, true);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    glReady = true;
+  }
+
+  function headWeightAt(u, v) {
+    // Entire head, ears, ahoge & face (v <= 0.42) moves rigidly (weight = 1.0).
+    // Center chest & hands (|u - 0.5| <= 0.17) transition quickly to 0 by v = 0.485 so hands stay still.
+    // Side hair curls (|u - 0.5| > 0.17) blend smoothly down to v = 0.58 so hair flows naturally!
+    if (v <= 0.415) return 1.0;
+    const distCenter = Math.abs(u - 0.5);
+    const sideFactor = Math.min(1, Math.max(0, (distCenter - 0.14) / 0.16));
+    const endV = 0.485 + sideFactor * 0.105;
+    if (v >= endV) return 0.0;
+    const t = (v - 0.415) / (endV - 0.415);
+    return 1.0 - (3 * t * t - 2 * t * t * t);
+  }
+
+  function renderHeadOnlySway(angleRad, dipNormY) {
+    if (!glReady || !gl) return false;
+    const aspect = petMeshCanvas.width / petMeshCanvas.height;
+    const pivU = 0.5;
+    const pivV = 0.465; // Neck pivot
+
+    let ptr = 0;
+    for (let r = 0; r <= MESH_ROWS; r++) {
+      const v = r / MESH_ROWS;
+      for (let c = 0; c <= MESH_COLS; c++) {
+        const u = c / MESH_COLS;
+        const w = headWeightAt(u, v);
+        if (w <= 0.0001) {
+          meshPositions[ptr++] = u;
+          meshPositions[ptr++] = v;
+        } else {
+          const a = angleRad * w;
+          const cosA = Math.cos(a);
+          const sinA = Math.sin(a);
+          // Aspect-corrected rigid 2D rotation around neck pivot
+          const dx = (u - pivU) * aspect;
+          const dy = v - pivV;
+          const rx = dx * cosA - dy * sinA;
+          const ry = dx * sinA + dy * cosA;
+          meshPositions[ptr++] = pivU + rx / aspect;
+          meshPositions[ptr++] = pivV + ry + dipNormY * w;
+        }
+      }
+    }
+
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(glProgram);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, glPosBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, meshPositions, gl.DYNAMIC_DRAW);
+    const aPos = gl.getAttribLocation(glProgram, 'a_pos');
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+    gl.bindTexture(gl.TEXTURE_2D, glTex);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, glIdxBuf);
+    gl.drawElements(gl.TRIANGLES, glIndexCount, gl.UNSIGNED_SHORT, 0);
+    return true;
   }
 
   // Offscreen canvas for pixel-accurate alpha hit-testing on the transparent sprite
@@ -134,6 +306,10 @@
       } else if (type === 'tantrum') {
         // Cute rapid protest wobble
         [620, 520, 660, 500].forEach((f, i) => tone(f, f * 0.92, i * 0.065, 0.09, 'triangle', 0.8));
+      } else if (type === 'tail') {
+        // Surprised cute squeak when tail is touched!
+        tone(560, 1060, 0, 0.11, 'sine', 0.9);
+        tone(920, 1360, 0.09, 0.14, 'triangle', 0.75);
       } else if (type === 'pickup') {
         tone(440, 680, 0, 0.11, 'sine', 0.7);
       } else if (type === 'land') {
@@ -205,9 +381,28 @@
       anim.pivotY = '94%';
       if (!opts.silent) playActionSound('tantrum');
       spawnParticles(['💢', '💫', '✦'], ['#f87171', '#fbbf24', '#a78bfa'], 5, 35);
-      // Show playful protest line in speech bubble briefly!
+      const prevCard = state.activeCardIdx !== 3 ? state.activeCardIdx : 0;
       quoteText.textContent = '呜哇别连戳啦！异色瞳和呆毛都要转晕啦喵 (>_<)';
       showCard(3, true);
+      if (state.turnRevertTimer) clearTimeout(state.turnRevertTimer);
+      state.turnRevertTimer = setTimeout(() => {
+        state.turnRevertTimer = null;
+        showCard(prevCard, false);
+      }, 3600);
+    } else if (mode === 'tail') {
+      anim.duration = 1250;
+      anim.pivotY = '94%';
+      if (!opts.silent) playActionSound('tail');
+      addFloorRipple('rgba(244, 114, 182, 0.55)');
+      spawnParticles(['!', '♡', '✦', '♡'], ['#fb7185', '#f472b6', '#c084fc', '#fbbf24'], 6, 60);
+      const prevCard = state.activeCardIdx !== 3 ? state.activeCardIdx : 0;
+      quoteText.textContent = '呀！尾巴超敏感的，不许偷摸尾巴喵 >///<';
+      showCard(3, true);
+      if (state.turnRevertTimer) clearTimeout(state.turnRevertTimer);
+      state.turnRevertTimer = setTimeout(() => {
+        state.turnRevertTimer = null;
+        showCard(prevCard, false);
+      }, 3400);
     } else if (mode === 'drag') {
       anim.duration = Infinity;
       anim.pivotY = '18%'; // Pivot near collar/head when lifted by cursor!
@@ -437,6 +632,8 @@
       }
     }
 
+    let usingHeadMesh = false;
+
     if (anim.mode === 'idle') {
       // Multi-harmonic living breathing + gentle sway (not stiff!)
       const breathe = Math.sin(now * 0.0022);
@@ -446,15 +643,38 @@
       sx = 1 + breathe * 0.008;
       sy = 1 - breathe * 0.009;
     } else if (anim.mode === 'pat') {
-      // Rhythmic head-nuzzle sway & cozy purr bounce
+      // Head-only gentle sway: body, hands, skirt & shoes stay stationary!
       pose = state.sprites.pat ? 'pat' : 'happy';
       const env = Math.sin(p * Math.PI);
-      const wave = Math.sin(elapsed * 0.011);
-      tx = wave * 5.5 * env;
-      ty = Math.abs(wave) * 3.5 * env;
-      rot = wave * 6.8 * env;
-      sx = 1 + Math.abs(wave) * 0.035 * env;
-      sy = 1 - Math.abs(wave) * 0.032 * env;
+      const wave = Math.sin(elapsed * 0.0085);
+      const headAngleRad = (wave * 3.4 * Math.PI * env) / 180; // Gentle ±3.4° head-only rock
+      const headDipNormY = Math.abs(wave) * 0.0032 * env;      // Subtle cozy 2px nod
+      if (state.sprites.pat && renderHeadOnlySway(headAngleRad, headDipNormY)) {
+        usingHeadMesh = true;
+        // Keep subtle natural idle breathing on lower body without rocking body
+        const breathe = Math.sin(now * 0.0022);
+        ty = breathe * 1.4 - 1.2;
+      } else {
+        rot = wave * 2.5 * env;
+      }
+    } else if (anim.mode === 'tail') {
+      // Startled cute vertical hop (surprised 'o' face) -> shy blush wiggle!
+      if (p < 0.44) {
+        const u = p / 0.44;
+        const arc = Math.sin(u * Math.PI);
+        pose = state.sprites.dangling ? 'dangling' : 'happy';
+        ty = -24 * arc;
+        sx = 1 - 0.05 * arc;
+        sy = 1 + 0.06 * arc;
+      } else {
+        const u = (p - 0.44) / 0.56;
+        const env = 1 - u;
+        pose = state.sprites.pat ? 'pat' : 'wink';
+        const shyWiggle = Math.sin(u * Math.PI * 4);
+        tx = shyWiggle * 3.5 * env;
+        rot = shyWiggle * 3.2 * env;
+        ty = 3 * Math.sin(u * Math.PI) * env;
+      }
     } else if (anim.mode === 'jump') {
       // 4-phase physical jump: Crouch -> Parabolic Airborne Cheer -> Landing -> Bounce
       if (p < 0.15) {
@@ -569,6 +789,13 @@
     }
 
     setSpritePose(pose);
+    if (usingHeadMesh) {
+      petSprite.style.display = 'none';
+      petMeshCanvas.style.display = 'block';
+    } else {
+      petMeshCanvas.style.display = 'none';
+      petSprite.style.display = 'block';
+    }
 
     spriteMover.style.transformOrigin = `50% ${anim.pivotY}`;
     spriteMover.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(
@@ -681,7 +908,7 @@
   function showCard(idx, withPop = false) {
     state.activeCardIdx = ((idx % cards.length) + cards.length) % cards.length;
     cards.forEach((c, i) => c.classList.toggle('active', i === state.activeCardIdx));
-    if (state.activeCardIdx === 3 && anim.mode !== 'tantrum') {
+    if (state.activeCardIdx === 3 && anim.mode !== 'tantrum' && anim.mode !== 'tail') {
       quoteText.textContent = pickRandomQuote();
     }
     if (withPop) {
@@ -785,13 +1012,13 @@
     }
   }
 
-  // Hit-zone aware interactive choreography!
+  // 5-Zone Anatomical Body-Part Interactive System!
   function handleCharacterClick(clientX, clientY) {
     const now = performance.now();
-    state.recentClicks = state.recentClicks.filter((t) => now - t < 2300);
+    state.recentClicks = state.recentClicks.filter((t) => now - t < 2100);
     state.recentClicks.push(now);
 
-    // 4+ rapid clicks triggers cute protest stomp!
+    // 4+ rapid clicks anywhere triggers dizzy protest stomp!
     if (state.recentClicks.length >= 4) {
       state.recentClicks = [];
       startAction('tantrum');
@@ -799,18 +1026,27 @@
       return;
     }
 
-    const rect = petSprite.getBoundingClientRect();
+    const rect = getActivePetElement().getBoundingClientRect();
+    const relX = rect.width > 0 ? (clientX - rect.left) / rect.width : 0.5;
     const relY = rect.height > 0 ? (clientY - rect.top) / rect.height : 0.5;
+    // Normalize X to character's unflipped anatomy (tail is on charX > 0.68)
+    const charX = state.settings.flipped ? 1 - relX : relX;
 
-    // Top 38% (ahoge, cat ears, forehead) -> Blissful Head-Pat!
-    if (relY < 0.38) {
+    if (relY < 0.28) {
+      // Zone 1: Top of Head / Cat Ears / Ahoge -> Blissful Head-Pat (head-only gentle sway!)
       startAction('pat');
+    } else if (relY < 0.48) {
+      // Zone 2: Face / Heterochromia Eyes / Gemini Star Hairpin -> Playful Wink & V-Sign!
+      startAction('wink');
+    } else if (charX > 0.68 && relY < 0.86) {
+      // Zone 3: Fluffy Curved Cat Tail -> Startled Shy Tail-Poke Hop!
+      startAction('tail');
+    } else if (relY < 0.73) {
+      // Zone 4: Chest Star Crystal / Torso / Arms -> Levitating Gemini Star Magic!
+      startAction('magic');
     } else {
-      // Body / Cheek click cycles across 3 rich choreographed actions!
-      const bodyActions = ['jump', 'wink', 'magic'];
-      const chosen = bodyActions[state.bodyActionCycleIdx % bodyActions.length];
-      state.bodyActionCycleIdx += 1;
-      startAction(chosen);
+      // Zone 5: Legs / Slouch Socks / Platform Shoes -> High Parabolic Cheer Jump!
+      startAction('jump');
     }
     petAPI.refreshQuota();
   }
@@ -824,8 +1060,13 @@
     }
   }
 
+  function getActivePetElement() {
+    return petMeshCanvas.style.display === 'block' ? petMeshCanvas : petSprite;
+  }
+
   function getSpriteHitInfo(clientX, clientY) {
-    const rect = petSprite.getBoundingClientRect();
+    const activeEl = getActivePetElement();
+    const rect = activeEl.getBoundingClientRect();
     if (
       clientX < rect.left ||
       clientX > rect.right ||
@@ -924,7 +1165,7 @@
     setIgnore(!interactive);
   });
 
-  petSprite.addEventListener('mousedown', (e) => {
+  spriteMover.addEventListener('mousedown', (e) => {
     if (e.button !== 0) return;
     const hitInfo = getSpriteHitInfo(e.clientX, e.clientY);
     if (!hitInfo.hit) return;
