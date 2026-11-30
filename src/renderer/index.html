@@ -9,8 +9,18 @@
 </head>
 <body>
   <div id="pet-root" class="pet-root">
-    <!-- 漫画云朵思想气泡（复刻大肥鱼气泡并升级为 5h/周双额度卡片） -->
+    <!-- 漫画云朵思想气泡（复刻大肥鱼气泡并升级为 5h/周双额度卡片 + 实时任务联动状态舱） -->
     <div id="bubble-wrap" class="bubble-wrap interactive">
+      <!-- 顶部实时任务状态胶囊（三圆旋转呼吸指示灯 + 300ms 滚动文字 + 未读感叹号提醒） -->
+      <div id="task-status-bar" class="task-status-bar hidden" title="点击确认已读提醒">
+        <canvas id="tri-ring-canvas" class="tri-ring-canvas" width="36" height="36"></canvas>
+        <span id="unread-bang" class="unread-bang hidden">!</span>
+        <div id="status-ticker" class="status-ticker">
+          <span class="ticker-item current">正在待命陪伴中…</span>
+        </div>
+        <span id="active-count-pill" class="active-count-pill hidden">2</span>
+      </div>
+
       <div id="thought-bubble" class="thought-bubble" title="左键点击切换卡片 · 右键打开菜单">
         <!-- 悬停迷你工具条 -->
         <div class="bubble-actions">
@@ -67,6 +77,9 @@
         <span class="trail-dot dot-sm"></span>
       </div>
     </div>
+
+    <!-- 贴边半隐藏探头态下的未读完成悬浮感叹号提醒 -->
+    <div id="peek-alert-badge" class="peek-alert-badge hidden" title="任务已完成！点击展开查看">!</div>
 
     <!-- 角色立绘舞台、地面独立投影、60fps 特效画布与粒子层 -->
     <div id="character-stage" class="character-stage">

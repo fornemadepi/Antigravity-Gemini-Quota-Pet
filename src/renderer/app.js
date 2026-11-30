@@ -2,6 +2,13 @@
 (() => {
   const petRoot = document.getElementById('pet-root');
   const bubbleWrap = document.getElementById('bubble-wrap');
+  const taskStatusBar = document.getElementById('task-status-bar');
+  const triRingCanvas = document.getElementById('tri-ring-canvas');
+  const triCtx = triRingCanvas ? triRingCanvas.getContext('2d') : null;
+  const unreadBang = document.getElementById('unread-bang');
+  const statusTicker = document.getElementById('status-ticker');
+  const activeCountPill = document.getElementById('active-count-pill');
+  const peekAlertBadge = document.getElementById('peek-alert-badge');
   const thoughtBubble = document.getElementById('thought-bubble');
   const petSprite = document.getElementById('pet-sprite');
   const petMeshCanvas = document.getElementById('pet-mesh-canvas');
@@ -45,6 +52,9 @@
       bubbleAlwaysVisible: true,
       lockedPosition: false,
       flipped: false,
+      edgePeekEnabled: true,
+      dockedEdge: null,
+      taskSyncEnabled: true,
     },
     sprites: {
       idle: '../../assets/sprites/gemini-idle.png',
@@ -55,6 +65,12 @@
     expressionLock: null,
     turnRevertTimer: null,
     hoveringPetOrBubble: false,
+    peekExpanded: false,
+    peekRetractTimer: null,
+    lastTickerText: '',
+    fullscreenYielding: false,
+    pendingCelebrationAt: 0,
+    nextWorkSyncAt: 0,
     bodyActionCycleIdx: 0,
     recentClicks: [],
     headRubState: { lastX: null, reversals: 0, dir: 0, lastTs: 0 },
@@ -315,6 +331,11 @@
       } else if (type === 'land') {
         tone(320, 210, 0, 0.09, 'sine', 0.65);
         tone(587.33, 783.99, 0.06, 0.14, 'sine', 0.65);
+      } else if (type === 'complete') {
+        // Gentle pleasant 3-note completion notification chime
+        tone(587.33, 587.33, 0, 0.14, 'sine', 0.72);
+        tone(783.99, 783.99, 0.11, 0.16, 'sine', 0.78);
+        tone(1174.66, 1174.66, 0.22, 0.28, 'sine', 0.82);
       } else if (type === 'bubble') {
         tone(520, 780, 0, 0.1, 'triangle', 0.75);
       }
@@ -599,6 +620,128 @@
     }
   }
 
+  function isEdgeTucked() {
+    return Boolean(state.settings.dockedEdge) && !state.peekExpanded && anim.mode !== 'drag';
+  }
+
+  function updateEdgePeekClasses() {
+    const edge = state.settings.dockedEdge;
+    petRoot.classList.toggle('edge-peek-left', edge === 'left');
+    petRoot.classList.toggle('edge-peek-right', edge === 'right');
+    const tucked = isEdgeTucked();
+    petRoot.classList.toggle('tucked', tucked);
+
+    const unreadCount =
+      state.settings.taskSyncEnabled !== false && state.snapshot?.taskState
+        ? state.snapshot.taskState.unreadCount
+        : 0;
+    if (peekAlertBadge) {
+      peekAlertBadge.classList.toggle('hidden', !(tucked && unreadCount > 0));
+    }
+  }
+
+  // Bailong-inspired 3-Circle Orbiting & Breathing Working Indicator (2.4s breathe, 3.6s orbit)
+  function renderTriRingSpinner(now) {
+    if (!triCtx || !triRingCanvas) return;
+    const w = triRingCanvas.width;
+    const h = triRingCanvas.height;
+    triCtx.clearRect(0, 0, w, h);
+    const cx = w / 2;
+    const cy = h / 2;
+    const rot = ((now % 3600) / 3600) * Math.PI * 2;
+    const breathe = 0.5 - 0.5 * Math.cos(((now % 2400) / 2400) * Math.PI * 2);
+    const orbitR = 5.2 + breathe * 3.2;
+    const ringR = 4.3;
+
+    triCtx.strokeStyle = '#7c3aed';
+    triCtx.lineWidth = 2.4;
+    for (let i = 0; i < 3; i++) {
+      const a = rot + (i * Math.PI * 2) / 3;
+      const x = cx + Math.cos(a) * orbitR;
+      const y = cy + Math.sin(a) * orbitR;
+      triCtx.beginPath();
+      triCtx.arc(x, y, ringR, 0, Math.PI * 2);
+      triCtx.stroke();
+    }
+  }
+
+  // Smooth 300ms vertical text transition (old text leaves up, new text enters from below)
+  function setStatusTickerText(text) {
+    if (!statusTicker || !text || text === state.lastTickerText) return;
+    state.lastTickerText = text;
+    const prev = statusTicker.querySelector('.ticker-item.current');
+    if (prev) {
+      prev.classList.remove('current');
+      prev.classList.add('leave-above');
+      setTimeout(() => prev.remove(), 320);
+    }
+    const next = document.createElement('span');
+    next.className = 'ticker-item current enter-below';
+    next.textContent = text;
+    statusTicker.appendChild(next);
+    void next.offsetWidth;
+    next.classList.remove('enter-below');
+  }
+
+  function triggerUnreadWobble() {
+    for (const el of [unreadBang, peekAlertBadge]) {
+      if (!el) continue;
+      el.classList.remove('wobble');
+      void el.offsetWidth;
+      el.classList.add('wobble');
+    }
+  }
+
+  function renderTaskStatus() {
+    if (!taskStatusBar) return;
+    const enabled = state.settings.taskSyncEnabled !== false;
+    const ts = state.snapshot?.taskState;
+    if (!enabled || !ts || (!ts.isWorking && ts.unreadCount === 0)) {
+      taskStatusBar.classList.add('hidden');
+      taskStatusBar.classList.remove('has-unread');
+      state.lastTickerText = '';
+      updateEdgePeekClasses();
+      return;
+    }
+
+    taskStatusBar.classList.remove('hidden');
+    const showUnread = !ts.isWorking && ts.unreadCount > 0;
+    taskStatusBar.classList.toggle('has-unread', showUnread);
+    if (triRingCanvas) triRingCanvas.classList.toggle('hidden', !ts.isWorking);
+    if (unreadBang) unreadBang.classList.toggle('hidden', !showUnread);
+
+    if (activeCountPill) {
+      if (ts.isWorking && ts.activeCount > 1) {
+        activeCountPill.textContent = String(ts.activeCount);
+        activeCountPill.classList.remove('hidden');
+      } else {
+        activeCountPill.classList.add('hidden');
+      }
+    }
+
+    setStatusTickerText(ts.statusText || (showUnread ? '本轮任务已完成！' : '正在处理任务…'));
+    taskStatusBar.title = showUnread
+      ? `${ts.statusText}\n（点击确认消除未读提醒）`
+      : ts.secondaryText
+      ? `${ts.statusText}\n并行：${ts.secondaryText}`
+      : ts.statusText;
+    updateEdgePeekClasses();
+  }
+
+  async function clearUnreadIfAny() {
+    const ts = state.snapshot?.taskState;
+    if (ts && ts.unreadCount > 0) {
+      state.pendingCelebrationAt = 0;
+      const snap = await petAPI.acknowledgeCompletions();
+      if (snap) {
+        state.snapshot = snap;
+        renderQuota();
+      }
+      return true;
+    }
+    return false;
+  }
+
   // Main 60fps animation loop
   function tickAnimation(now) {
     let tx = 0;
@@ -615,12 +758,46 @@
       anim.mode = 'idle';
       anim.pivotY = '94%';
       anim.nextIdleQuirkAt = now + 20000 + Math.random() * 15000;
+      anim.nextWorkSyncAt = Math.max(anim.nextWorkSyncAt, now + 5000);
+    }
+
+    const ts = state.settings.taskSyncEnabled !== false ? state.snapshot?.taskState : null;
+    if (ts && ts.isWorking) {
+      renderTriRingSpinner(now);
+    }
+
+    // Play deferred completion celebration once safe boundary reached (Bailong rule!)
+    if (anim.mode === 'idle' && state.pendingCelebrationAt > 0 && !isEdgeTucked()) {
+      const waitAge = now - state.pendingCelebrationAt;
+      state.pendingCelebrationAt = 0;
+      if (waitAge < 90000) {
+        startAction('wink', { silent: true });
+      }
+    }
+
+    // Continuous silent companion work animation while Antigravity is actively working!
+    if (
+      anim.mode === 'idle' &&
+      !state.expressionLock &&
+      ts &&
+      ts.isWorking &&
+      !isEdgeTucked() &&
+      now >= anim.nextWorkSyncAt
+    ) {
+      anim.nextWorkSyncAt = now + 12500 + Math.random() * 3500;
+      if (ts.actionTag === 'editing' || ts.actionTag === 'command' || ts.actionTag === 'subagent') {
+        startAction('magic', { silent: true });
+      } else {
+        startAction(state.sprites.wink && Math.random() < 0.5 ? 'wink' : 'pat', { silent: true });
+      }
     }
 
     // Autonomous subtle idle quirk every ~25s when sitting quietly on desktop
     if (
       anim.mode === 'idle' &&
       !state.expressionLock &&
+      (!ts || !ts.isWorking) &&
+      !isEdgeTucked() &&
       pose === 'idle' &&
       now >= anim.nextIdleQuirkAt
     ) {
@@ -920,11 +1097,18 @@
   }
 
   function updateBubbleVisibility() {
+    const hasTaskNotice =
+      state.settings.taskSyncEnabled !== false &&
+      state.snapshot?.taskState &&
+      (state.snapshot.taskState.isWorking || state.snapshot.taskState.unreadCount > 0);
     const shouldShow =
-      state.settings.bubbleAlwaysVisible ||
-      state.hoveringPetOrBubble ||
-      Boolean(state.turnRevertTimer);
-    bubbleWrap.classList.toggle('hidden', !shouldShow);
+      !isEdgeTucked() &&
+      (state.settings.bubbleAlwaysVisible ||
+        state.hoveringPetOrBubble ||
+        Boolean(state.turnRevertTimer) ||
+        Boolean(hasTaskNotice));
+    bubbleWrap.classList.toggle('bubble-hidden', !shouldShow);
+    updateEdgePeekClasses();
   }
 
   function renderQuota() {
@@ -972,6 +1156,8 @@
         ? `⚡续航 ~${formatDurationCompact(snap.runwayMinutes * 60000)}`
         : `今日 ${formatTokensCompact(snap.today.tokens)} tok`;
     barsFooter.textContent = `${runwayText} · ${snap.activeModel}`;
+    renderTaskStatus();
+    updateBubbleVisibility();
   }
 
   function applySettings(newSettings, newSprites) {
@@ -980,13 +1166,22 @@
       preloadSprites(newSprites);
     }
     if (newSettings) {
+      const prevEdge = state.settings.dockedEdge;
       state.settings = { ...state.settings, ...newSettings };
+      if (state.settings.dockedEdge !== prevEdge) {
+        state.peekExpanded = false;
+        if (state.peekRetractTimer) {
+          clearTimeout(state.peekRetractTimer);
+          state.peekRetractTimer = null;
+        }
+      }
     }
     const scale = Math.max(0.6, Math.min(2.2, Number(state.settings.scale) || 1.0));
     document.documentElement.style.zoom = String(scale);
     petRoot.style.opacity = String(Math.max(0.25, Math.min(1, Number(state.settings.opacity) || 1)));
     petRoot.classList.toggle('flipped', Boolean(state.settings.flipped));
 
+    updateEdgePeekClasses();
     updateBubbleVisibility();
     renderQuota();
   }
@@ -1048,6 +1243,7 @@
       // Zone 5: Legs / Slouch Socks / Platform Shoes -> High Parabolic Cheer Jump!
       startAction('jump');
     }
+    clearUnreadIfAny();
     petAPI.refreshQuota();
   }
 
@@ -1077,7 +1273,8 @@
     }
     let relX = (clientX - rect.left) / rect.width;
     const relY = (clientY - rect.top) / rect.height;
-    if (!hitCanvasReady) return { hit: true, relX, relY };
+    // When tucked in rotated Edge-Peek mode, bounding box of peeking head triggers smooth pop-out reliably!
+    if (isEdgeTucked() || !hitCanvasReady) return { hit: true, relX, relY };
 
     const sampleX = state.settings.flipped ? 1 - relX : relX;
     const px = Math.min(hitCanvas.width - 1, Math.max(0, Math.floor(sampleX * hitCanvas.width)));
@@ -1090,15 +1287,17 @@
     }
   }
 
+  function isPointInElement(el, clientX, clientY) {
+    if (!el || el.classList.contains('hidden')) return false;
+    const r = el.getBoundingClientRect();
+    return clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom;
+  }
+
   function isPointOverBubble(clientX, clientY) {
-    if (bubbleWrap.classList.contains('hidden')) return false;
-    const rect = thoughtBubble.getBoundingClientRect();
-    return (
-      clientX >= rect.left &&
-      clientX <= rect.right &&
-      clientY >= rect.top &&
-      clientY <= rect.bottom
-    );
+    if (isPointInElement(peekAlertBadge, clientX, clientY)) return true;
+    if (bubbleWrap.classList.contains('bubble-hidden')) return false;
+    if (isPointInElement(taskStatusBar, clientX, clientY)) return true;
+    return isPointInElement(thoughtBubble, clientX, clientY);
   }
 
   function checkHeadRubGesture(clientX, hitInfo) {
@@ -1154,8 +1353,30 @@
     const spriteHit = getSpriteHitInfo(e.clientX, e.clientY);
     const interactive = overBubble || spriteHit.hit;
 
-    if (spriteHit.hit) {
+    if (spriteHit.hit && !isEdgeTucked()) {
       checkHeadRubGesture(e.clientX, spriteHit);
+    }
+
+    // Smooth debounced Edge-Peek pop-out & retract (zero hover-flicker!)
+    if (state.settings.dockedEdge) {
+      if (interactive) {
+        if (state.peekRetractTimer) {
+          clearTimeout(state.peekRetractTimer);
+          state.peekRetractTimer = null;
+        }
+        if (!state.peekExpanded) {
+          state.peekExpanded = true;
+          updateBubbleVisibility();
+        }
+      } else if (state.peekExpanded && !state.peekRetractTimer) {
+        state.peekRetractTimer = setTimeout(() => {
+          state.peekRetractTimer = null;
+          if (!state.hoveringPetOrBubble && !dragState) {
+            state.peekExpanded = false;
+            updateBubbleVisibility();
+          }
+        }, 620);
+      }
     }
 
     if (interactive !== state.hoveringPetOrBubble) {
@@ -1199,9 +1420,35 @@
       clearTimeout(state.turnRevertTimer);
       state.turnRevertTimer = null;
     }
+    clearUnreadIfAny();
     playActionSound('bubble');
     showCard(state.activeCardIdx + 1, false);
   });
+
+  if (taskStatusBar) {
+    taskStatusBar.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const cleared = await clearUnreadIfAny();
+      if (cleared) {
+        playActionSound('bubble');
+        spawnParticles(['✦', '✧', '♡'], ['#fbbf24', '#a78bfa', '#f472b6'], 5, 42);
+      } else {
+        playActionSound('bubble');
+        showCard(state.activeCardIdx + 1, false);
+      }
+    });
+  }
+
+  if (peekAlertBadge) {
+    peekAlertBadge.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      state.peekExpanded = true;
+      await clearUnreadIfAny();
+      playActionSound('bubble');
+      startAction('wink');
+      updateBubbleVisibility();
+    });
+  }
 
   btnRefresh.addEventListener('click', async (e) => {
     e.stopPropagation();
@@ -1241,10 +1488,14 @@
   petAPI.onTurnUsage(({ snapshot }) => {
     state.snapshot = snapshot;
     renderQuota();
-    if (!state.settings.showTurnBubble) return;
+    if (!state.settings.showTurnBubble || state.fullscreenYielding) return;
 
+    const isWorking = Boolean(snapshot.taskState?.isWorking);
     const isLow = Math.min(snapshot.fiveHour.remainingPct, snapshot.weekly.remainingPct) <= 20;
-    startAction(isLow ? 'tantrum' : 'magic');
+    if (anim.mode === 'idle' && !isEdgeTucked()) {
+      // Automatic work reactions stay silent per Bailong rule; only low-quota warning or manual actions chime!
+      startAction(isLow ? 'tantrum' : 'magic', { silent: isWorking && !isLow });
+    }
 
     showCard(1, true);
     if (state.turnRevertTimer) clearTimeout(state.turnRevertTimer);
@@ -1255,6 +1506,35 @@
         showCard(0, false);
         updateBubbleVisibility();
       }, secs * 1000);
+    }
+  });
+
+  petAPI.onTaskCompleted(({ completion, snapshot, fullscreenYielding }) => {
+    if (snapshot) {
+      state.snapshot = snapshot;
+      renderQuota();
+    }
+    if (state.settings.taskSyncEnabled === false) return;
+
+    triggerUnreadWobble();
+    // Respect fullscreen smart yield: never play loud audio or force popups while user watches fullscreen video/PPT!
+    if (fullscreenYielding || state.fullscreenYielding) {
+      state.pendingCelebrationAt = performance.now();
+      return;
+    }
+
+    playActionSound('complete');
+    if (anim.mode === 'idle' && !isEdgeTucked()) {
+      startAction(completion?.kind === 'question' ? 'wink' : 'jump', { silent: true });
+    } else {
+      state.pendingCelebrationAt = performance.now();
+    }
+  });
+
+  petAPI.onFullscreenYieldChanged((yielding) => {
+    state.fullscreenYielding = Boolean(yielding);
+    if (!yielding && state.snapshot?.taskState?.unreadCount > 0) {
+      triggerUnreadWobble();
     }
   });
 

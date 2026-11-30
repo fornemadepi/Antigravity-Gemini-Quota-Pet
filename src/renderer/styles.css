@@ -27,18 +27,132 @@ body {
 /* 漫画思想气泡外层 */
 .bubble-wrap {
   position: absolute;
-  top: 10px;
+  top: 2px;
   left: 10px;
   width: 236px;
   z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   transition: opacity 0.26s cubic-bezier(0.22, 1, 0.36, 1),
     transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-.bubble-wrap.hidden {
+.hidden {
+  display: none !important;
+}
+
+.bubble-wrap.bubble-hidden {
   opacity: 0;
   pointer-events: none;
   transform: translateY(12px) scale(0.88);
+}
+
+/* 顶部实时任务状态胶囊（白龙风三圆呼吸指示灯 + 300ms 垂直滚动文字 + 未读完成感叹号） */
+.task-status-bar {
+  position: relative;
+  z-index: 8;
+  margin-bottom: -9px;
+  max-width: 218px;
+  min-width: 124px;
+  height: 25px;
+  padding: 0 9px 0 6px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #ffffff 0%, #f3f0ff 100%);
+  border: 2.2px solid #29386c;
+  box-shadow: 0 4px 10px rgba(24, 30, 72, 0.22);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.2s ease, background 0.2s ease;
+}
+
+.task-status-bar:hover {
+  transform: translateY(-1px) scale(1.02);
+}
+
+.task-status-bar.has-unread {
+  background: linear-gradient(135deg, #fffbeb 0%, #fef2f2 100%);
+  border-color: #d97706;
+  box-shadow: 0 4px 12px rgba(234, 88, 12, 0.28);
+}
+
+.tri-ring-canvas {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+}
+
+.unread-bang {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #f59e0b 0%, #ef4444 100%);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 17px;
+  text-align: center;
+  flex-shrink: 0;
+  box-shadow: 0 2px 5px rgba(239, 68, 68, 0.38);
+  transform-origin: center bottom;
+}
+
+.unread-bang.wobble,
+.peek-alert-badge.wobble {
+  animation: bangWobble 0.55s ease-in-out 4;
+}
+
+.status-ticker {
+  position: relative;
+  height: 18px;
+  max-width: 162px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+}
+
+.ticker-item {
+  display: block;
+  font-size: 11px;
+  font-weight: 800;
+  color: #312e81;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 162px;
+  line-height: 18px;
+  transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.28s ease;
+}
+
+.task-status-bar.has-unread .ticker-item {
+  color: #b45309;
+}
+
+.ticker-item.enter-below {
+  transform: translateY(105%);
+  opacity: 0;
+}
+
+.ticker-item.leave-above {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translateY(-105%);
+  opacity: 0;
+}
+
+.active-count-pill {
+  padding: 0 5px;
+  height: 15px;
+  line-height: 15px;
+  border-radius: 999px;
+  background: #ede9fe;
+  color: #6d28d9;
+  font-size: 10px;
+  font-weight: 800;
+  flex-shrink: 0;
 }
 
 .bubble-wrap.pop-anim {
@@ -311,7 +425,7 @@ body {
   top: 19px;
 }
 
-/* 角色立绘舞台（默认靠右下，加宽留出跳跃/侧跳/摆锤空间） */
+/* 角色立绘舞台（默认靠右下，加宽留出跳跃/侧跳/摆锤空间，支持贴边歪头探头过渡） */
 .character-stage {
   position: absolute;
   right: 4px;
@@ -323,6 +437,62 @@ body {
   align-items: flex-end;
   justify-content: center;
   pointer-events: none;
+  transform-origin: 80% 88%;
+  transition: transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.pet-root.no-stage-anim .character-stage {
+  transition: none !important;
+}
+
+/* 贴边半隐藏“歪头探头”收纳态：藏起半边身子，只露出猫耳与异色瞳偷看！ */
+.pet-root.edge-peek-right.tucked .character-stage {
+  transform-origin: 82% 88%;
+  transform: translate3d(118px, 12px, 0) rotate(-20deg);
+}
+
+.pet-root.edge-peek-left.tucked .character-stage {
+  transform-origin: 18% 88%;
+  transform: translate3d(-118px, 12px, 0) rotate(20deg);
+}
+
+.pet-root.edge-peek-right.tucked .bubble-wrap {
+  opacity: 0;
+  pointer-events: none;
+  transform: translate3d(42px, 8px, 0) scale(0.84);
+}
+
+.pet-root.edge-peek-left.tucked .bubble-wrap {
+  opacity: 0;
+  pointer-events: none;
+  transform: translate3d(-42px, 8px, 0) scale(0.84);
+}
+
+/* 贴边探头时的未读完成悬浮小感叹号 */
+.peek-alert-badge {
+  position: absolute;
+  right: 78px;
+  bottom: 212px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #f59e0b 0%, #ef4444 100%);
+  border: 2.5px solid #ffffff;
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 900;
+  line-height: 23px;
+  text-align: center;
+  box-shadow: 0 5px 14px rgba(239, 68, 68, 0.46);
+  cursor: pointer;
+  z-index: 32;
+  pointer-events: auto;
+  transform-origin: center bottom;
+}
+
+.pet-root.flipped .peek-alert-badge {
+  right: auto;
+  left: 78px;
 }
 
 /* 独立地面投影：腾空跳跃/施法悬浮时自动缩小变淡，增强真实空间感 */
@@ -450,6 +620,14 @@ body {
     opacity: 1;
     transform: translateY(0);
   }
+}
+
+@keyframes bangWobble {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  20% { transform: rotate(-16deg) scale(1.12); }
+  45% { transform: rotate(15deg) scale(1.12); }
+  70% { transform: rotate(-10deg) scale(1.06); }
+  85% { transform: rotate(7deg) scale(1.03); }
 }
 
 @keyframes floatStar {
