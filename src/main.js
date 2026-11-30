@@ -10,7 +10,7 @@ const {
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const { QuotaEngine } = require('./quota-engine');
 
 // Prevent multiple instances
@@ -23,12 +23,15 @@ const BASE_WIDTH = 340;
 const BASE_HEIGHT = 460;
 const TOP_CUT_DIPS = 38;
 const SNAP_THRESHOLD = 42;
+const EDGE_PEEK_THRESHOLD = 26;
 
 let petWindow = null;
 let settingsWindow = null;
 let tray = null;
 let quotaEngine = null;
 let followTimer = null;
+let fgWatcherProc = null;
+let isFullscreenYielding = false;
 
 function getStorePath() {
   return path.join(app.getPath('userData'), 'pet-settings.json');
@@ -40,6 +43,10 @@ const DEFAULT_SETTINGS = {
   alwaysOnTop: true,
   followAntigravity: false,
   edgeSnap: true,
+  edgePeekEnabled: true,
+  dockedEdge: null, // null | 'left' | 'right'
+  fullscreenYield: true,
+  taskSyncEnabled: true,
   soundEnabled: true,
   volume: 0.65,
   showTurnBubble: true,
@@ -133,8 +140,15 @@ function broadcastQuota(snapshot) {
     settingsWindow.webContents.send('quota-updated', snapshot);
   }
   if (tray && !tray.isDestroyed() && snapshot) {
+    const ts = snapshot.taskState;
+    const statusLine =
+      ts && ts.unreadCount > 0
+        ? `\n🔔 待查看完成提醒 (${ts.unreadCount})`
+        : ts && ts.isWorking
+        ? `\n⚡ ${ts.statusText}`
+        : '';
     tray.setToolTip(
-      `Gemini 桌宠 · Antigravity\n5h剩余: ${snapshot.fiveHour.remainingPct}% · 周剩余: ${snapshot.weekly.remainingPct}%`
+      `Gemini 桌宠 · Antigravity\n5h剩余: ${snapshot.fiveHour.remainingPct}% · 周剩余: ${snapshot.weekly.remainingPct}%${statusLine}`
     );
   }
 }
@@ -240,12 +254,23 @@ function snapAndClampWindow() {
 
   let x = bounds.x;
   let y = bounds.y;
+  let dockedEdge = null;
 
-  if (settings.edgeSnap) {
+  if (settings.edgePeekEnabled) {
+    if (x <= wa.x + EDGE_PEEK_THRESHOLD) {
+      x = wa.x;
+      dockedEdge = 'left';
+    } else if (x + bounds.width >= wa.x + wa.width - EDGE_PEEK_THRESHOLD) {
+      x = wa.x + wa.width - bounds.width;
+      dockedEdge = 'right';
+    }
+  }
+
+  if (!dockedEdge && settings.edgeSnap) {
     if (Math.abs(x - wa.x) <= SNAP_THRESHOLD) {
-      x = wa.x + 4;
+      x = wa.x + 12;
     } else if (Math.abs(x + bounds.width - (wa.x + wa.width)) <= SNAP_THRESHOLD) {
-      x = wa.x + wa.width - bounds.width - 4;
+      x = wa.x + wa.width - bounds.width - 12;
     }
     if (Math.abs(y - wa.y) <= SNAP_THRESHOLD) {
       y = wa.y + 4;
@@ -255,19 +280,173 @@ function snapAndClampWindow() {
   }
 
   // Keep inside visible workArea
-  x = Math.max(wa.x - 20, Math.min(wa.x + wa.width - bounds.width + 20, x));
+  if (!dockedEdge) {
+    x = Math.max(wa.x - 10, Math.min(wa.x + wa.width - bounds.width + 10, x));
+  }
   y = Math.max(wa.y - 10, Math.min(wa.y + wa.height - bounds.height + 16, y));
 
   const centerX = x + bounds.width / 2;
-  const flipped = centerX < wa.x + wa.width * 0.35;
+  const flipped =
+    dockedEdge === 'left'
+      ? true
+      : dockedEdge === 'right'
+      ? false
+      : centerX < wa.x + wa.width * 0.35;
 
   petWindow.setPosition(Math.round(x), Math.round(y));
   settings.posX = Math.round(x);
   settings.posY = Math.round(y);
+  settings.dockedEdge = dockedEdge;
   settings.flipped = flipped;
   persistSettings();
   broadcastSettings();
   return settings;
+}
+
+// Persistent zero-spawn-overhead Windows foreground fullscreen detector (Bailong-inspired Smart Yield)
+function stopFullscreenYieldWatcher() {
+  if (fgWatcherProc) {
+    try {
+      fgWatcherProc.kill();
+    } catch (_) {}
+    fgWatcherProc = null;
+  }
+  if (isFullscreenYielding) {
+    isFullscreenYielding = false;
+    if (petWindow && !petWindow.isDestroyed() && !petWindow.isVisible()) {
+      petWindow.showInactive();
+      applyWindowShape();
+    }
+    if (petWindow && !petWindow.isDestroyed()) {
+      petWindow.webContents.send('fullscreen-yield-changed', false);
+    }
+  }
+}
+
+function updateFullscreenYieldWatcher() {
+  stopFullscreenYieldWatcher();
+  if (!settings.fullscreenYield || process.platform !== 'win32') return;
+
+  const psLoop = `
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public class FgDetector {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int idx);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+}
+"@
+while ($true) {
+  try {
+    $h = [FgDetector]::GetForegroundWindow()
+    if ($h -ne [IntPtr]::Zero -and -not [FgDetector]::IsIconic($h)) {
+      $r = New-Object FgDetector+RECT
+      [FgDetector]::GetWindowRect($h, [ref]$r) | Out-Null
+      $fgPid = [uint32]0
+      [FgDetector]::GetWindowThreadProcessId($h, [ref]$fgPid) | Out-Null
+      $sb = New-Object System.Text.StringBuilder 128
+      [FgDetector]::GetClassName($h, $sb, 128) | Out-Null
+      $style = [FgDetector]::GetWindowLong($h, -16)
+      $hasCap = (($style -band 0x00C00000) -ne 0)
+      $pName = ''
+      try { $pName = (Get-Process -Id $fgPid -ErrorAction SilentlyContinue).ProcessName } catch {}
+      Write-Output "FG|$fgPid|$hasCap|$($r.Left)|$($r.Top)|$($r.Right)|$($r.Bottom)|$($sb.ToString())|$pName"
+    }
+  } catch {}
+  Start-Sleep -Milliseconds 2200
+}
+`;
+
+  try {
+    fgWatcherProc = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psLoop],
+      { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }
+    );
+    let buffer = '';
+    fgWatcherProc.stdout.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || '';
+      const lastLine = lines.filter((l) => l.startsWith('FG|')).pop();
+      if (!lastLine || !petWindow || petWindow.isDestroyed()) return;
+
+      const parts = lastLine.split('|');
+      if (parts.length < 9) return;
+      const fgPid = parseInt(parts[1], 10);
+      const hasCaption = parts[2].toLowerCase() === 'true';
+      const L = parseInt(parts[3], 10);
+      const T = parseInt(parts[4], 10);
+      const R = parseInt(parts[5], 10);
+      const B = parseInt(parts[6], 10);
+      const cls = parts[7] || '';
+      const proc = (parts[8] || '').toLowerCase();
+
+      if (fgPid === process.pid) return;
+      const ignoredClasses = new Set([
+        'Progman',
+        'WorkerW',
+        'Shell_TrayWnd',
+        'Shell_SecondaryTrayWnd',
+        'MultitaskingViewFrame',
+        'XamlExplorerHostIslandWindow',
+      ]);
+      if (ignoredClasses.has(cls) || proc === 'explorer') {
+        if (isFullscreenYielding) {
+          isFullscreenYielding = false;
+          if (!petWindow.isVisible()) {
+            petWindow.showInactive();
+            applyWindowShape();
+          }
+          petWindow.webContents.send('fullscreen-yield-changed', false);
+        }
+        return;
+      }
+
+      const petRefRect = {
+        x: typeof settings.posX === 'number' ? settings.posX : 100,
+        y: typeof settings.posY === 'number' ? settings.posY : 100,
+        width: BASE_WIDTH,
+        height: BASE_HEIGHT,
+      };
+      const disp = screen.getDisplayMatching(petRefRect);
+      const db = disp.bounds;
+
+      // True fullscreen check: covers entire physical monitor bounds without standard caption bar,
+      // excluding Antigravity/VS Code unless F11 borderless fullscreen!
+      const coversMonitor =
+        L <= db.x + 2 &&
+        T <= db.y + 2 &&
+        R >= db.x + db.width - 2 &&
+        B >= db.y + db.height - 2;
+      const isTrueFullscreen = coversMonitor && !hasCaption;
+
+      if (isTrueFullscreen && !isFullscreenYielding) {
+        isFullscreenYielding = true;
+        if (petWindow.isVisible()) petWindow.hide();
+        petWindow.webContents.send('fullscreen-yield-changed', true);
+      } else if (!isTrueFullscreen && isFullscreenYielding) {
+        isFullscreenYielding = false;
+        if (!petWindow.isVisible()) {
+          petWindow.showInactive();
+          applyWindowShape();
+        }
+        petWindow.webContents.send('fullscreen-yield-changed', false);
+      }
+    });
+    fgWatcherProc.on('exit', () => {
+      fgWatcherProc = null;
+    });
+  } catch (_) {
+    fgWatcherProc = null;
+  }
 }
 
 function applyWindowShape() {
@@ -468,6 +647,66 @@ function buildContextMenuTemplate() {
       ],
     },
     {
+      label: '🔔 实时任务状态联动与完成提醒',
+      type: 'checkbox',
+      checked: settings.taskSyncEnabled !== false,
+      click: (item) => {
+        settings.taskSyncEnabled = item.checked;
+        persistSettings();
+        broadcastSettings();
+      },
+    },
+    {
+      label: settings.dockedEdge ? '🫣 退出贴边探头（恢复完整站立）' : '🫣 一键贴边歪头探头收纳',
+      click: () => {
+        if (!petWindow || petWindow.isDestroyed()) return;
+        const bounds = petWindow.getBounds();
+        const wa = screen.getDisplayMatching(bounds).workArea;
+        if (settings.dockedEdge) {
+          settings.posX =
+            settings.dockedEdge === 'left' ? wa.x + 28 : wa.x + wa.width - bounds.width - 28;
+          settings.dockedEdge = null;
+        } else {
+          const isLeft = bounds.x + bounds.width / 2 < wa.x + wa.width * 0.4;
+          settings.dockedEdge = isLeft ? 'left' : 'right';
+          settings.flipped = isLeft;
+          settings.posX = isLeft ? wa.x : wa.x + wa.width - bounds.width;
+        }
+        petWindow.setPosition(Math.round(settings.posX), Math.round(bounds.y));
+        persistSettings();
+        broadcastSettings();
+      },
+    },
+    {
+      label: '🧲 拖到屏幕边缘自动歪头探头收纳',
+      type: 'checkbox',
+      checked: settings.edgePeekEnabled !== false,
+      click: (item) => {
+        settings.edgePeekEnabled = item.checked;
+        if (!item.checked && settings.dockedEdge && petWindow && !petWindow.isDestroyed()) {
+          const b = petWindow.getBounds();
+          const wa = screen.getDisplayMatching(b).workArea;
+          settings.posX =
+            settings.dockedEdge === 'left' ? wa.x + 24 : wa.x + wa.width - b.width - 24;
+          settings.dockedEdge = null;
+          petWindow.setPosition(Math.round(settings.posX), Math.round(b.y));
+        }
+        persistSettings();
+        broadcastSettings();
+      },
+    },
+    {
+      label: '🎬 全屏视频/游戏/PPT 自动静默让位',
+      type: 'checkbox',
+      checked: settings.fullscreenYield !== false,
+      click: (item) => {
+        settings.fullscreenYield = item.checked;
+        persistSettings();
+        updateFullscreenYieldWatcher();
+        broadcastSettings();
+      },
+    },
+    {
       label: '🔊 开启互动音效',
       type: 'checkbox',
       checked: settings.soundEnabled,
@@ -517,9 +756,10 @@ function buildContextMenuTemplate() {
         if (!petWindow || petWindow.isDestroyed()) return;
         const wa = screen.getPrimaryDisplay().workArea;
         const { width, height } = getScaledSize();
-        settings.posX = wa.x + wa.width - width - 16;
+        settings.posX = wa.x + wa.width - width - 28;
         settings.posY = wa.y + wa.height - height - 8;
         settings.flipped = false;
+        settings.dockedEdge = null;
         settings.followAntigravity = false;
         updateWindowFollowLoop();
         petWindow.show();
@@ -608,6 +848,9 @@ function registerIpc() {
     if (partial.followAntigravity !== undefined && partial.followAntigravity !== prevFollow) {
       updateWindowFollowLoop();
     }
+    if (partial.fullscreenYield !== undefined) {
+      updateFullscreenYieldWatcher();
+    }
 
     if (
       quotaEngine &&
@@ -672,16 +915,28 @@ function registerIpc() {
 
   ipcMain.on('pet:move-window-by', (_, dx, dy) => {
     if (!petWindow || petWindow.isDestroyed() || settings.lockedPosition) return;
+    let stateChanged = false;
     if (settings.followAntigravity) {
       settings.followAntigravity = false;
       updateWindowFollowLoop();
+      stateChanged = true;
+    }
+    if (settings.dockedEdge) {
+      settings.dockedEdge = null;
+      stateChanged = true;
     }
     const [x, y] = petWindow.getPosition();
     petWindow.setPosition(Math.round(x + dx), Math.round(y + dy));
+    if (stateChanged) broadcastSettings();
   });
 
   ipcMain.handle('pet:finish-drag', () => {
     return snapAndClampWindow();
+  });
+
+  ipcMain.handle('pet:ack-completions', (_, convId) => {
+    if (!quotaEngine) return null;
+    return quotaEngine.acknowledgeCompletions(convId || null);
   });
 
   ipcMain.handle('pet:copy-text', (_, text) => {
@@ -715,17 +970,28 @@ app.whenReady().then(() => {
   });
 
   quotaEngine.on('turn-usage', (payload) => {
-    if (petWindow && !petWindow.isDestroyed()) {
+    if (petWindow && !petWindow.isDestroyed() && !isFullscreenYielding) {
       petWindow.webContents.send('turn-usage', payload);
     }
   });
 
-  quotaEngine.start(3500);
+  quotaEngine.on('task-completed', (payload) => {
+    if (petWindow && !petWindow.isDestroyed()) {
+      petWindow.webContents.send('task-completed', {
+        ...payload,
+        fullscreenYielding: isFullscreenYielding,
+      });
+    }
+    updateTrayMenu();
+  });
+
+  quotaEngine.start(2000);
 
   registerIpc();
   createPetWindow();
   createTray();
   updateWindowFollowLoop();
+  updateFullscreenYieldWatcher();
 });
 
 app.on('window-all-closed', (e) => {
@@ -735,4 +1001,5 @@ app.on('window-all-closed', (e) => {
 app.on('before-quit', () => {
   if (quotaEngine) quotaEngine.stop();
   if (followTimer) clearInterval(followTimer);
+  stopFullscreenYieldWatcher();
 });

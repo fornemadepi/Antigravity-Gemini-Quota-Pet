@@ -13,12 +13,23 @@ contextBridge.exposeInMainWorld('petAPI', {
     ipcRenderer.send('pet:set-ignore-mouse-events', ignore, opts),
   moveWindowBy: (dx, dy) => ipcRenderer.send('pet:move-window-by', dx, dy),
   finishDrag: () => ipcRenderer.invoke('pet:finish-drag'),
+  acknowledgeCompletions: (convId) => ipcRenderer.invoke('pet:ack-completions', convId),
   copyText: (text) => ipcRenderer.invoke('pet:copy-text', text),
 
   onQuotaUpdated: (cb) => {
     const handler = (_, data) => cb(data);
     ipcRenderer.on('quota-updated', handler);
     return () => ipcRenderer.removeListener('quota-updated', handler);
+  },
+  onTaskCompleted: (cb) => {
+    const handler = (_, data) => cb(data);
+    ipcRenderer.on('task-completed', handler);
+    return () => ipcRenderer.removeListener('task-completed', handler);
+  },
+  onFullscreenYieldChanged: (cb) => {
+    const handler = (_, yielding) => cb(yielding);
+    ipcRenderer.on('fullscreen-yield-changed', handler);
+    return () => ipcRenderer.removeListener('fullscreen-yield-changed', handler);
   },
   onTurnUsage: (cb) => {
     const handler = (_, data) => cb(data);

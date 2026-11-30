@@ -48,6 +48,19 @@ function formatModelDisplayName(modelId = '') {
   return modelId;
 }
 
+function cleanArgString(raw) {
+  if (raw === undefined || raw === null) return '';
+  let s = String(raw).trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    try {
+      s = JSON.parse(s);
+    } catch (_) {
+      s = s.slice(1, -1);
+    }
+  }
+  return String(s).replace(/\s+/g, ' ').trim();
+}
+
 function computeWeightedUnits(step) {
   // In Antigravity transcript.jsonl, input_tokens is already uncached input tokens,
   // and cache_read_tokens is tracked separately.
@@ -90,11 +103,32 @@ class QuotaEngine extends EventEmitter {
     this.events = [];
     // Conversation turn tracking: convId -> { turnId, startedAt, updatedAt, invocations, rawTokens, units, model, notifiedStepIdx }
     this.convTurns = new Map();
+    // Real-time task lifecycle tracking (Bailong-inspired): convId -> taskState
+    this.convTasks = new Map();
+    this.subagentIds = new Set();
+    this.unreadCompletions = new Map(); // convId -> { convId, completedAt, stepIdx, summaryText }
     this.latestTurnSummary = null;
+    this.lastEmittedTaskSig = '';
     this.lastBridgeMtimeMs = 0;
     this.bridgeMeta = null;
     this.initialized = false;
     this.pollTimer = null;
+  }
+
+  acknowledgeCompletions(targetConvId = null) {
+    let changed = false;
+    if (targetConvId) {
+      if (this.unreadCompletions.delete(targetConvId)) changed = true;
+    } else if (this.unreadCompletions.size > 0) {
+      this.unreadCompletions.clear();
+      changed = true;
+    }
+    if (changed) {
+      const snap = this.getSnapshot();
+      this.emit('quota-updated', snap);
+      this.emit('task-state-changed', snap.taskState);
+    }
+    return this.getSnapshot();
   }
 
   updateConfig(partial) {
@@ -261,6 +295,8 @@ class QuotaEngine extends EventEmitter {
     const now = Date.now();
     const cutoffMs = now - 8 * ONE_DAY_MS; // Only scan conversations touched in the last 8 days
     let newUsageDetected = false;
+    let taskStateMutated = false;
+    const newlyCompletedConvs = [];
     const touchedConversations = new Set();
 
     const bridgeChanged = this.checkBridgeFile();
@@ -342,6 +378,10 @@ class QuotaEngine extends EventEmitter {
             if (!trimmed) continue;
             try {
               const step = JSON.parse(trimmed);
+              const taskRes = this.ingestTaskStep(convId, step, isInitial);
+              if (taskRes.changed) taskStateMutated = true;
+              if (taskRes.completedInfo) newlyCompletedConvs.push(taskRes.completedInfo);
+
               const added = this.ingestStep(convId, step);
               if (added) {
                 newUsageDetected = true;
@@ -377,9 +417,27 @@ class QuotaEngine extends EventEmitter {
       }
     }
 
-    if (!isInitial && (newUsageDetected || bridgeChanged)) {
-      const snap = this.getSnapshot();
+    const snap = this.getSnapshot();
+    const curTaskSig = JSON.stringify({
+      w: snap.taskState.isWorking,
+      p: snap.taskState.phase,
+      s: snap.taskState.statusText,
+      s2: snap.taskState.secondaryText,
+      u: snap.taskState.unreadCount,
+      c: snap.taskState.activeCount,
+    });
+    const sigChanged = curTaskSig !== this.lastEmittedTaskSig;
+    this.lastEmittedTaskSig = curTaskSig;
+
+    if (!isInitial && (newUsageDetected || bridgeChanged || taskStateMutated || sigChanged)) {
       this.emit('quota-updated', snap);
+      if (sigChanged || taskStateMutated) {
+        this.emit('task-state-changed', snap.taskState);
+      }
+
+      for (const comp of newlyCompletedConvs) {
+        this.emit('task-completed', { completion: comp, snapshot: snap });
+      }
 
       if (newUsageDetected && this.latestTurnSummary) {
         for (const convId of touchedConversations) {
@@ -394,6 +452,282 @@ class QuotaEngine extends EventEmitter {
         }
       }
     }
+  }
+
+  ingestTaskStep(convId, step, isInitial = false) {
+    const ts = step.created_at ? Date.parse(step.created_at) : Date.now();
+    const validTs = Number.isNaN(ts) ? Date.now() : ts;
+    const stepIdx = typeof step.step_index === 'number' ? step.step_index : -1;
+
+    let task = this.convTasks.get(convId);
+    if (!task) {
+      task = {
+        convId,
+        isMainSession: false,
+        phase: 'idle',
+        actionTag: 'idle',
+        statusText: '',
+        focusText: '',
+        updatedAt: validTs,
+        lastStepIdx: -1,
+        pendingBgTask: false,
+        waitingSubagent: false,
+        waitingQuestion: false,
+      };
+      this.convTasks.set(convId, task);
+    }
+
+    if (stepIdx !== -1 && stepIdx <= task.lastStepIdx) {
+      return { changed: false, completedInfo: null };
+    }
+    task.lastStepIdx = Math.max(task.lastStepIdx, stepIdx);
+    task.updatedAt = Math.max(task.updatedAt, validTs);
+
+    // Detect spawned subagent conversation IDs from invoke_subagent tool output so subagents
+    // can never masquerade as main user conversations for completion notifications!
+    if (step.type === 'GENERIC' && typeof step.content === 'string') {
+      if (step.content.includes('conversationId') && step.content.includes('logAbsoluteUri')) {
+        const matches = step.content.matchAll(/conversationId["\s:]+([0-9a-f]{8}-[0-9a-f-]{27})/gi);
+        for (const m of matches) {
+          const subId = m[1];
+          this.subagentIds.add(subId);
+          this.unreadCompletions.delete(subId);
+          const subTask = this.convTasks.get(subId);
+          if (subTask) subTask.isMainSession = false;
+        }
+      }
+    }
+
+    // 1. Explicit user message starts a new main-session turn & clears unread badge for this session
+    if (step.type === 'USER_INPUT' || step.source === 'USER_EXPLICIT') {
+      if (!this.subagentIds.has(convId)) {
+        task.isMainSession = true;
+      }
+      this.unreadCompletions.delete(convId);
+      task.phase = 'thinking';
+      task.actionTag = 'thinking';
+      task.focusText = '';
+      task.statusText = '正在思考分析…';
+      task.pendingBgTask = false;
+      task.waitingSubagent = false;
+      task.waitingQuestion = false;
+      return { changed: true, completedInfo: null };
+    }
+
+    // 2. System wakeup messages (background command finished / subagent idle)
+    if (step.source === 'SYSTEM' && step.type === 'SYSTEM_MESSAGE') {
+      const content = String(step.content || '');
+      if (content.includes('finished with result:')) {
+        task.pendingBgTask = false;
+        task.phase = 'thinking';
+        task.actionTag = 'thinking';
+        task.statusText = task.focusText ? `继续处理 · ${task.focusText}` : '命令已返回，继续处理…';
+        return { changed: true, completedInfo: null };
+      }
+      if (content.includes('has gone idle')) {
+        task.waitingSubagent = false;
+        task.phase = 'thinking';
+        task.actionTag = 'thinking';
+        task.statusText = task.focusText ? `汇总结果 · ${task.focusText}` : '子智能体已完成，正在汇总…';
+        return { changed: true, completedInfo: null };
+      }
+      return { changed: false, completedInfo: null };
+    }
+
+    // 3. Tool output / background running state
+    if (step.type === 'GENERIC') {
+      const content = String(step.content || '');
+      if (step.status === 'RUNNING' || content.includes('running as a background task')) {
+        task.pendingBgTask = true;
+        task.phase = 'command';
+        task.actionTag = 'command';
+        task.statusText = task.focusText ? `后台执行 · ${task.focusText}` : '后台命令持续运行中…';
+        return { changed: true, completedInfo: null };
+      }
+      return { changed: false, completedInfo: null };
+    }
+
+    // 4. Model planner step (tool calls vs final completion)
+    if (step.type === 'PLANNER_RESPONSE') {
+      const toolCalls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
+      for (const tc of toolCalls) {
+        if (tc && tc.name === 'update_focus' && tc.args && tc.args.focus) {
+          const cleaned = cleanArgString(tc.args.focus);
+          if (cleaned) task.focusText = cleaned;
+        }
+      }
+
+      const workCalls = toolCalls.filter(
+        (tc) => tc && tc.name !== 'update_focus' && tc.name !== 'update_steps'
+      );
+
+      if (workCalls.length > 0) {
+        const names = workCalls.map((tc) => tc.name || '');
+        task.waitingQuestion = false;
+
+        if (names.includes('ask_question')) {
+          task.waitingQuestion = true;
+          task.phase = 'waiting_input';
+          task.actionTag = 'waiting_input';
+          task.statusText = '等待你的确认选择…';
+          if (!isInitial && task.isMainSession && !this.subagentIds.has(convId)) {
+            const info = {
+              convId,
+              completedAt: validTs,
+              stepIdx,
+              kind: 'question',
+              label: '等待你的确认与选择',
+            };
+            this.unreadCompletions.set(convId, info);
+            return { changed: true, completedInfo: info };
+          }
+          return { changed: true, completedInfo: null };
+        }
+
+        if (names.some((n) => n === 'invoke_subagent' || n === 'send_message' || n === 'run_workflow')) {
+          task.waitingSubagent = true;
+          task.phase = 'subagent';
+          task.actionTag = 'subagent';
+          task.statusText = task.focusText ? `协作中 · ${task.focusText}` : '子智能体正在执行任务…';
+        } else if (names.some((n) => n === 'edit_file' || n === 'write_file')) {
+          task.phase = 'editing';
+          task.actionTag = 'editing';
+          task.statusText = task.focusText ? `改代码中 · ${task.focusText}` : '正在编写与修改文件…';
+        } else if (names.some((n) => n === 'run_command' || n === 'manage_task')) {
+          task.phase = 'command';
+          task.actionTag = 'command';
+          task.statusText = task.focusText ? `跑命令 · ${task.focusText}` : '正在执行终端命令…';
+        } else if (names.some((n) => n === 'search_web' || n === 'search_marketplace')) {
+          task.phase = 'searching';
+          task.actionTag = 'reading';
+          task.statusText = task.focusText ? `检索中 · ${task.focusText}` : '正在联网检索资料…';
+        } else {
+          task.phase = 'reading';
+          task.actionTag = 'reading';
+          task.statusText = task.focusText ? `阅读中 · ${task.focusText}` : '正在查阅代码与资源…';
+        }
+        return { changed: true, completedInfo: null };
+      }
+
+      // If only update_focus / update_steps were called, wait for next step
+      if (toolCalls.length > 0) {
+        task.phase = 'thinking';
+        task.actionTag = 'thinking';
+        task.statusText = task.focusText || '正在推进步骤…';
+        return { changed: true, completedInfo: null };
+      }
+
+      // Empty tool_calls: check whether waiting on async background task or subagent
+      if (task.pendingBgTask || task.waitingSubagent) {
+        task.phase = task.waitingSubagent ? 'subagent' : 'command';
+        task.actionTag = task.waitingSubagent ? 'subagent' : 'command';
+        task.statusText =
+          task.focusText ||
+          (task.waitingSubagent ? '等待子智能体返回结果…' : '等待后台任务执行完成…');
+        return { changed: true, completedInfo: null };
+      }
+
+      // Genuine turn completion!
+      task.phase = 'completed';
+      task.actionTag = 'completed';
+      task.waitingQuestion = false;
+      const doneLabel = task.focusText ? `已完成 · ${task.focusText}` : '本轮任务已完成，待查看';
+      task.statusText = doneLabel;
+
+      // Strictly emit unread completion ONLY for main user sessions (never subagents!)
+      if (!isInitial && task.isMainSession && !this.subagentIds.has(convId)) {
+        const compInfo = {
+          convId,
+          completedAt: validTs,
+          stepIdx,
+          kind: 'completed',
+          label: doneLabel,
+        };
+        this.unreadCompletions.set(convId, compInfo);
+        return { changed: true, completedInfo: compInfo };
+      }
+      return { changed: true, completedInfo: null };
+    }
+
+    return { changed: false, completedInfo: null };
+  }
+
+  buildTaskState(now) {
+    // Check if any subagent had activity in the last 60s (keeps parent waitingSubagent alive)
+    let recentSubagentActive = false;
+    for (const [cid, t] of this.convTasks.entries()) {
+      if ((!t.isMainSession || this.subagentIds.has(cid)) && now - t.updatedAt < 60_000) {
+        recentSubagentActive = true;
+        break;
+      }
+    }
+
+    const activeMain = [];
+    for (const [cid, t] of this.convTasks.entries()) {
+      if (!t.isMainSession || this.subagentIds.has(cid)) continue;
+      if (t.phase === 'idle' || t.phase === 'completed') continue;
+
+      const ageMs = now - t.updatedAt;
+      const maxStaleMs =
+        t.phase === 'waiting_input'
+          ? 15 * 60_000
+          : (t.waitingSubagent && recentSubagentActive) || t.pendingBgTask
+          ? 180_000
+          : 95_000;
+
+      if (ageMs <= maxStaleMs) {
+        activeMain.push(t);
+      }
+    }
+
+    activeMain.sort((a, b) => b.updatedAt - a.updatedAt);
+
+    const unreadArr = Array.from(this.unreadCompletions.values()).sort(
+      (a, b) => b.completedAt - a.completedAt
+    );
+
+    if (activeMain.length > 0) {
+      const top = activeMain[0];
+      const second = activeMain.length > 1 ? activeMain[1] : null;
+      return {
+        isWorking: top.phase !== 'waiting_input',
+        activeCount: activeMain.length,
+        phase: top.phase,
+        actionTag: top.actionTag,
+        statusText: top.statusText || '正在处理任务…',
+        secondaryText: second ? second.statusText : '',
+        updatedAt: top.updatedAt,
+        unreadCount: unreadArr.length,
+        latestUnread: unreadArr[0] || null,
+      };
+    }
+
+    if (unreadArr.length > 0) {
+      const topUnread = unreadArr[0];
+      return {
+        isWorking: false,
+        activeCount: 0,
+        phase: topUnread.kind === 'question' ? 'waiting_input' : 'completed',
+        actionTag: 'completed',
+        statusText: topUnread.label,
+        secondaryText: unreadArr.length > 1 ? `另有 ${unreadArr.length - 1} 个会话待查看` : '',
+        updatedAt: topUnread.completedAt,
+        unreadCount: unreadArr.length,
+        latestUnread: topUnread,
+      };
+    }
+
+    return {
+      isWorking: false,
+      activeCount: 0,
+      phase: 'idle',
+      actionTag: 'idle',
+      statusText: '',
+      secondaryText: '',
+      updatedAt: 0,
+      unreadCount: 0,
+      latestUnread: null,
+    };
   }
 
   ingestStep(convId, step) {
@@ -596,6 +930,7 @@ class QuotaEngine extends EventEmitter {
     }
 
     const latestEvent = this.events.length > 0 ? this.events[this.events.length - 1] : null;
+    const taskState = this.buildTaskState(now);
 
     return {
       timestamp: now,
@@ -614,6 +949,7 @@ class QuotaEngine extends EventEmitter {
       latestTurn: this.latestTurnSummary,
       lastActiveAt: latestEvent ? latestEvent.ts : null,
       activeModel: latestEvent ? formatModelDisplayName(latestEvent.model) : 'Gemini 4',
+      taskState,
       bridgeMeta: this.bridgeMeta,
       hasCalibration: Boolean(
         this.config.calibration.fiveHour || this.config.calibration.weekly
