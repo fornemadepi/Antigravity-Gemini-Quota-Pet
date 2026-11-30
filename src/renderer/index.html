@@ -78,8 +78,11 @@
       </div>
     </div>
 
-    <!-- 贴边半隐藏探头态下的未读完成悬浮感叹号提醒 -->
-    <div id="peek-alert-badge" class="peek-alert-badge hidden" title="任务已完成！点击展开查看">!</div>
+    <!-- 贴边半隐藏探头态下的精简环形额度圆标 + 未读完成小角标 -->
+    <div id="peek-quota-wrap" class="peek-quota-wrap hidden" title="当前剩余额度（悬停或点击展开）">
+      <canvas id="peek-quota-canvas" class="peek-quota-canvas" width="96" height="96"></canvas>
+      <div id="peek-alert-badge" class="peek-alert-badge hidden" title="任务已完成！点击展开查看">!</div>
+    </div>
 
     <!-- 角色立绘舞台、地面独立投影、60fps 特效画布与粒子层 -->
     <div id="character-stage" class="character-stage">

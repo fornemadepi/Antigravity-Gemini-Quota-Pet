@@ -8,6 +8,9 @@
   const unreadBang = document.getElementById('unread-bang');
   const statusTicker = document.getElementById('status-ticker');
   const activeCountPill = document.getElementById('active-count-pill');
+  const peekQuotaWrap = document.getElementById('peek-quota-wrap');
+  const peekQuotaCanvas = document.getElementById('peek-quota-canvas');
+  const peekQuotaCtx = peekQuotaCanvas ? peekQuotaCanvas.getContext('2d') : null;
   const peekAlertBadge = document.getElementById('peek-alert-badge');
   const thoughtBubble = document.getElementById('thought-bubble');
   const petSprite = document.getElementById('pet-sprite');
@@ -624,12 +627,87 @@
     return Boolean(state.settings.dockedEdge) && !state.peekExpanded && anim.mode !== 'drag';
   }
 
+  function renderPeekQuotaRing() {
+    if (!peekQuotaCtx || !peekQuotaCanvas) return;
+    const w = peekQuotaCanvas.width;
+    const h = peekQuotaCanvas.height;
+    const cx = w / 2;
+    const cy = h / 2;
+    peekQuotaCtx.clearRect(0, 0, w, h);
+
+    const snap = state.snapshot;
+    const primaryIs5h = state.settings.primaryMetric !== 'weekly';
+    const pct = snap
+      ? primaryIs5h
+        ? snap.fiveHour.remainingPct
+        : snap.weekly.remainingPct
+      : null;
+
+    // Dark obsidian-violet circular badge (matches Bailong's crisp high-contrast ring!)
+    peekQuotaCtx.beginPath();
+    peekQuotaCtx.arc(cx, cy, 43, 0, Math.PI * 2);
+    peekQuotaCtx.fillStyle = 'rgba(34, 30, 52, 0.94)';
+    peekQuotaCtx.fill();
+
+    // Subtle track ring
+    const r = 34;
+    peekQuotaCtx.beginPath();
+    peekQuotaCtx.arc(cx, cy, r, 0, Math.PI * 2);
+    peekQuotaCtx.strokeStyle = 'rgba(167, 139, 250, 0.22)';
+    peekQuotaCtx.lineWidth = 7.5;
+    peekQuotaCtx.stroke();
+
+    // Progress arc starting at 12 o'clock clockwise
+    const frac = pct !== null ? Math.max(0.02, Math.min(1, pct / 100)) : 0;
+    const arcColor =
+      pct !== null && pct <= 22
+        ? '#f87171'
+        : pct !== null && pct <= 55
+        ? '#fbbf24'
+        : '#c4b5fd';
+    if (frac > 0) {
+      peekQuotaCtx.beginPath();
+      peekQuotaCtx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+      peekQuotaCtx.strokeStyle = arcColor;
+      peekQuotaCtx.lineWidth = 7.5;
+      peekQuotaCtx.lineCap = 'round';
+      peekQuotaCtx.stroke();
+    }
+
+    // Center big number + small % sign
+    const numStr = pct === null ? '--' : pct < 1 && pct > 0 ? '<1' : String(Math.round(pct));
+    peekQuotaCtx.fillStyle = '#ffffff';
+    peekQuotaCtx.textAlign = 'center';
+    peekQuotaCtx.textBaseline = 'middle';
+    const numSize = numStr.length >= 3 ? 22 : 25;
+    peekQuotaCtx.font = `800 ${numSize}px "Segoe UI", "Microsoft YaHei UI", sans-serif`;
+    const numW = peekQuotaCtx.measureText(numStr).width;
+    peekQuotaCtx.font = `700 13px "Segoe UI", "Microsoft YaHei UI", sans-serif`;
+    const pctW = peekQuotaCtx.measureText('%').width;
+    const totalW = numW + pctW + 1;
+    const startX = cx - totalW / 2;
+
+    peekQuotaCtx.textAlign = 'left';
+    peekQuotaCtx.font = `800 ${numSize}px "Segoe UI", "Microsoft YaHei UI", sans-serif`;
+    peekQuotaCtx.fillText(numStr, startX, cy + 1);
+    peekQuotaCtx.font = `700 13px "Segoe UI", "Microsoft YaHei UI", sans-serif`;
+    peekQuotaCtx.fillStyle = 'rgba(237, 233, 254, 0.88)';
+    peekQuotaCtx.fillText('%', startX + numW + 1, cy + 3);
+  }
+
   function updateEdgePeekClasses() {
     const edge = state.settings.dockedEdge;
+    const hasPeek = Boolean(state.sprites.peek);
     petRoot.classList.toggle('edge-peek-left', edge === 'left');
     petRoot.classList.toggle('edge-peek-right', edge === 'right');
+    petRoot.classList.toggle('has-peek-sprite', hasPeek);
     const tucked = isEdgeTucked();
     petRoot.classList.toggle('tucked', tucked);
+
+    if (peekQuotaWrap) {
+      peekQuotaWrap.classList.toggle('hidden', !tucked);
+      if (tucked) renderPeekQuotaRing();
+    }
 
     const unreadCount =
       state.settings.taskSyncEnabled !== false && state.snapshot?.taskState
@@ -812,13 +890,21 @@
     let usingHeadMesh = false;
 
     if (anim.mode === 'idle') {
-      // Multi-harmonic living breathing + gentle sway (not stiff!)
-      const breathe = Math.sin(now * 0.0022);
-      const sway = Math.sin(now * 0.0011);
-      ty = breathe * 2.6 - 2.2;
-      rot = sway * 1.15;
-      sx = 1 + breathe * 0.008;
-      sy = 1 - breathe * 0.009;
+      if (isEdgeTucked() && state.sprites.peek) {
+        // Dedicated wall-clinging peek sprite: gentle curious breathing sway with zero cut-off feet!
+        pose = 'peek';
+        const breathe = Math.sin(now * 0.0022);
+        ty = breathe * 2.0;
+        rot = Math.sin(now * 0.0014) * 1.4;
+      } else {
+        // Multi-harmonic living breathing + gentle sway (not stiff!)
+        const breathe = Math.sin(now * 0.0022);
+        const sway = Math.sin(now * 0.0011);
+        ty = breathe * 2.6 - 2.2;
+        rot = sway * 1.15;
+        sx = 1 + breathe * 0.008;
+        sy = 1 - breathe * 0.009;
+      }
     } else if (anim.mode === 'pat') {
       // Head-only gentle sway: body, hands, skirt & shoes stay stationary!
       pose = state.sprites.pat ? 'pat' : 'happy';
@@ -1294,6 +1380,7 @@
   }
 
   function isPointOverBubble(clientX, clientY) {
+    if (isPointInElement(peekQuotaWrap, clientX, clientY)) return true;
     if (isPointInElement(peekAlertBadge, clientX, clientY)) return true;
     if (bubbleWrap.classList.contains('bubble-hidden')) return false;
     if (isPointInElement(taskStatusBar, clientX, clientY)) return true;
@@ -1436,6 +1523,17 @@
         playActionSound('bubble');
         showCard(state.activeCardIdx + 1, false);
       }
+    });
+  }
+
+  if (peekQuotaWrap) {
+    peekQuotaWrap.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      state.peekExpanded = true;
+      await clearUnreadIfAny();
+      playActionSound('bubble');
+      startAction('wink');
+      updateBubbleVisibility();
     });
   }
 
