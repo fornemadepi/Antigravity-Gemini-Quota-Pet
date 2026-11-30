@@ -63,11 +63,49 @@
     .bubble-wrap {
       position: absolute;
       right: 2px;
-      top: 6px;
+      top: 2px;
       width: 212px;
       z-index: 20;
       cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
     }
+    .task-pill {
+      position: relative;
+      z-index: 5;
+      margin-bottom: -8px;
+      height: 23px;
+      max-width: 198px;
+      padding: 0 8px 0 5px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, #ffffff 0%, #f3f0ff 100%);
+      border: 2px solid #29386c;
+      box-shadow: 0 3px 8px rgba(18, 24, 62, 0.22);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .task-pill.unread {
+      background: linear-gradient(135deg, #fffbeb 0%, #fef2f2 100%);
+      border-color: #d97706;
+    }
+    .tri-cvs { width: 15px; height: 15px; flex-shrink: 0; }
+    .bang-dot {
+      width: 15px; height: 15px; border-radius: 50%;
+      background: linear-gradient(135deg, #f59e0b, #ef4444);
+      color: #fff; font-size: 11px; font-weight: 900; line-height: 15px; text-align: center; flex-shrink: 0;
+    }
+    .bang-dot.wobble { animation: bangWob 0.55s ease-in-out 4; }
+    .t-ticker { position: relative; height: 16px; max-width: 150px; overflow: hidden; display: flex; align-items: center; }
+    .t-item {
+      font-size: 10.5px; font-weight: 800; color: #312e81; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      max-width: 150px; line-height: 16px; transition: transform 0.28s ease, opacity 0.25s ease;
+    }
+    .task-pill.unread .t-item { color: #b45309; }
+    .t-item.enter { transform: translateY(100%); opacity: 0; }
+    .t-item.leave { position: absolute; left: 0; top: 0; transform: translateY(-100%); opacity: 0; }
+    @keyframes bangWob { 0%,100%{transform:rotate(0)} 25%{transform:rotate(-15deg) scale(1.1)} 60%{transform:rotate(14deg) scale(1.1)} }
     .bubble {
       width: 210px;
       min-height: 122px;
@@ -184,6 +222,11 @@
       </div>
 
       <div class="bubble-wrap" title="左键点击切换 4 种气泡卡片">
+        <div id="task-pill" class="task-pill hidden" title="实时任务状态（点击确认已读提醒）">
+          <canvas id="tri-cvs" class="tri-cvs" width="32" height="32"></canvas>
+          <span id="bang-dot" class="bang-dot hidden">!</span>
+          <div id="t-ticker" class="t-ticker"><span class="t-item cur">待命陪伴中…</span></div>
+        </div>
         <div id="bubble" class="bubble">
           <div id="card-0" class="b-card active">
             <div class="b-title"><span id="c0-label">5小时剩余额度：</span><span id="c0-reset" class="b-reset">↻ --</span></div>

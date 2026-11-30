@@ -181,6 +181,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       _meta: { ui: { visibility: ['app'] } },
     },
     {
+      name: 'ack_pet_completions',
+      title: '确认已读完成提醒',
+      description: '清除未读任务完成提醒角标',
+      inputSchema: { type: 'object', properties: {} },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    {
       name: 'open_pet_folder',
       title: '打开桌宠目录',
       description: '在系统文件管理器中打开独立版桌宠目录',
@@ -225,6 +232,11 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
     });
     saveSharedCalibration(calibration);
     return { content: [{ type: 'text', text: '校准已保存' }], structuredContent: snapshot };
+  }
+
+  if (name === 'ack_pet_completions') {
+    const snap = quotaEngine.acknowledgeCompletions();
+    return { content: [{ type: 'text', text: '已确认提醒' }], structuredContent: snap };
   }
 
   if (name === 'open_pet_folder') {

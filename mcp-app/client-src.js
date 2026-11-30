@@ -13,6 +13,9 @@ const state = {
   primaryMetric: 'fiveHour',
   soundOn: true,
   lastNotifiedTurnTs: 0,
+  lastUnreadTs: 0,
+  lastTickerText: '',
+  nextWorkSyncAt: 0,
   actionCycleIdx: 0,
   recentClicks: [],
 };
@@ -57,6 +60,10 @@ function playActionSound(type = 'jump') {
       [587.33, 783.99, 987.77, 1174.66].forEach((f, i) => tone(f, f, i * 0.065, 0.32, 'sine', 0.75));
     } else if (type === 'tantrum') {
       [620, 520, 660, 500].forEach((f, i) => tone(f, f * 0.92, i * 0.065, 0.09, 'triangle', 0.85));
+    } else if (type === 'complete') {
+      tone(587.33, 587.33, 0, 0.14, 'sine', 0.7);
+      tone(783.99, 783.99, 0.11, 0.16, 'sine', 0.75);
+      tone(1174.66, 1174.66, 0.22, 0.26, 'sine', 0.8);
     } else {
       tone(520, 760, 0, 0.1, 'triangle');
     }
@@ -201,36 +208,73 @@ const anim = {
   duration: 0,
 };
 
-function startAction(mode) {
+function startAction(mode, opts = {}) {
   anim.mode = mode;
   anim.startedAt = performance.now();
   if (mode === 'pat') {
     anim.duration = 1900;
-    playActionSound('pat');
+    if (!opts.silent) playActionSound('pat');
     spawnParticles(['♡', '✦', '♪'], ['#f472b6', '#c084fc', '#fbbf24'], 6);
   } else if (mode === 'jump') {
     anim.duration = 1450;
-    playActionSound('jump');
+    if (!opts.silent) playActionSound('jump');
     spawnParticles(['✦', '★', '✧'], ['#818cf8', '#f472b6', '#fbbf24'], 7);
   } else if (mode === 'wink') {
     anim.duration = 1600;
-    playActionSound('wink');
+    if (!opts.silent) playActionSound('wink');
     spawnParticles(['✧', '✦', '♡'], ['#fbbf24', '#a78bfa', '#f472b6'], 7);
   } else if (mode === 'magic') {
     anim.duration = 2200;
-    playActionSound('magic');
+    if (!opts.silent) playActionSound('magic');
     spawnParticles(['✦', '✧', '⋆'], ['#c084fc', '#fcd34d', '#93c5fd'], 8);
   } else if (mode === 'tantrum') {
     anim.duration = 1700;
-    playActionSound('tantrum');
+    if (!opts.silent) playActionSound('tantrum');
     spawnParticles(['💢', '💫', '✦'], ['#f87171', '#fbbf24', '#a78bfa'], 5);
   } else if (mode === 'tail') {
     anim.duration = 1250;
-    playActionSound('jump');
+    if (!opts.silent) playActionSound('jump');
     spawnParticles(['!', '♡', '✦'], ['#fb7185', '#f472b6', '#c084fc'], 6);
     document.getElementById('quote-txt').textContent = '呀！尾巴超敏感的，不许偷摸尾巴喵 >///<';
     showCard(3);
   }
+}
+
+function renderSideTriRing(now) {
+  const cvs = document.getElementById('tri-cvs');
+  if (!cvs) return;
+  const ctx = cvs.getContext('2d');
+  ctx.clearRect(0, 0, cvs.width, cvs.height);
+  const cx = cvs.width / 2, cy = cvs.height / 2;
+  const rot = ((now % 3600) / 3600) * Math.PI * 2;
+  const breathe = 0.5 - 0.5 * Math.cos(((now % 2400) / 2400) * Math.PI * 2);
+  const orbitR = 4.6 + breathe * 2.8;
+  ctx.strokeStyle = '#7c3aed';
+  ctx.lineWidth = 2.2;
+  for (let i = 0; i < 3; i++) {
+    const a = rot + (i * Math.PI * 2) / 3;
+    ctx.beginPath();
+    ctx.arc(cx + Math.cos(a) * orbitR, cy + Math.sin(a) * orbitR, 3.8, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+}
+
+function setSideTicker(text) {
+  const wrap = document.getElementById('t-ticker');
+  if (!wrap || !text || text === state.lastTickerText) return;
+  state.lastTickerText = text;
+  const prev = wrap.querySelector('.t-item.cur');
+  if (prev) {
+    prev.classList.remove('cur');
+    prev.classList.add('leave');
+    setTimeout(() => prev.remove(), 300);
+  }
+  const sp = document.createElement('span');
+  sp.className = 't-item cur enter';
+  sp.textContent = text;
+  wrap.appendChild(sp);
+  void sp.offsetWidth;
+  sp.classList.remove('enter');
 }
 
 function resolveBasePose() {
@@ -248,7 +292,20 @@ function tickSidePaneAnim(now) {
   const shadow = document.getElementById('pet-shadow');
   const elapsed = now - anim.startedAt;
   const p = anim.duration > 0 ? Math.min(1, elapsed / anim.duration) : 0;
-  if (anim.mode !== 'idle' && p >= 1) anim.mode = 'idle';
+  if (anim.mode !== 'idle' && p >= 1) {
+    anim.mode = 'idle';
+    state.nextWorkSyncAt = Math.max(state.nextWorkSyncAt, now + 5000);
+  }
+
+  const ts = state.snapshot?.taskState;
+  if (ts && ts.isWorking) {
+    renderSideTriRing(now);
+    if (anim.mode === 'idle' && state.exprMode === 'auto' && now >= state.nextWorkSyncAt) {
+      state.nextWorkSyncAt = now + 13000 + Math.random() * 3000;
+      const tag = ts.actionTag;
+      startAction(tag === 'editing' || tag === 'command' || tag === 'subagent' ? 'magic' : 'pat', { silent: true });
+    }
+  }
 
   let tx = 0, ty = 0, rot = 0, sx = 1, sy = 1;
   let pose = resolveBasePose();
@@ -374,12 +431,45 @@ function render(snap) {
 
     if (prevTurnTs > 0 && snap.latestTurn.updatedAt > prevTurnTs) {
       showCard(1);
-      startAction('magic');
+      if (anim.mode === 'idle') startAction('magic', { silent: Boolean(snap.taskState?.isWorking) });
       setTimeout(() => {
         if (state.cardIdx === 1) showCard(0);
       }, 9000);
     }
     state.lastNotifiedTurnTs = snap.latestTurn.updatedAt;
+  }
+
+  // Render Task Status Pill & Unread Completion Badge
+  const pill = document.getElementById('task-pill');
+  const triCvs = document.getElementById('tri-cvs');
+  const bang = document.getElementById('bang-dot');
+  const ts = snap.taskState;
+  if (pill) {
+    if (!ts || (!ts.isWorking && ts.unreadCount === 0)) {
+      pill.classList.add('hidden');
+      pill.classList.remove('unread');
+      state.lastTickerText = '';
+    } else {
+      pill.classList.remove('hidden');
+      const isUnread = !ts.isWorking && ts.unreadCount > 0;
+      pill.classList.toggle('unread', isUnread);
+      if (triCvs) triCvs.classList.toggle('hidden', !ts.isWorking);
+      if (bang) bang.classList.toggle('hidden', !isUnread);
+      setSideTicker(ts.statusText || (isUnread ? '本轮任务已完成！' : '处理任务中…'));
+
+      if (isUnread && ts.latestUnread && ts.latestUnread.completedAt > state.lastUnreadTs) {
+        if (state.lastUnreadTs > 0) {
+          playActionSound('complete');
+          if (anim.mode === 'idle') startAction('jump', { silent: true });
+        }
+        state.lastUnreadTs = ts.latestUnread.completedAt;
+        if (bang) {
+          bang.classList.remove('wobble');
+          void bang.offsetWidth;
+          bang.classList.add('wobble');
+        }
+      }
+    }
   }
 
   document.getElementById('b-5h').style.width = `${p5.remainingPct}%`;
@@ -444,10 +534,32 @@ async function init() {
     } catch (_) {}
   });
 
-  document.getElementById('bubble').addEventListener('click', () => {
+  document.getElementById('bubble').addEventListener('click', async () => {
     playActionSound('bubble');
     showCard(state.cardIdx + 1);
+    if (state.snapshot?.taskState?.unreadCount > 0) {
+      try {
+        const res = await app.callServerTool({ name: 'ack_pet_completions', arguments: {} });
+        if (res?.structuredContent) render(res.structuredContent);
+      } catch (_) {}
+    }
   });
+
+  const taskPillEl = document.getElementById('task-pill');
+  if (taskPillEl) {
+    taskPillEl.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      playActionSound('bubble');
+      if (state.snapshot?.taskState?.unreadCount > 0) {
+        try {
+          const res = await app.callServerTool({ name: 'ack_pet_completions', arguments: {} });
+          if (res?.structuredContent) render(res.structuredContent);
+        } catch (_) {}
+      } else {
+        showCard(state.cardIdx + 1);
+      }
+    });
+  }
 
   document.getElementById('btn-launch-desktop').addEventListener('click', async () => {
     startAction('jump');
@@ -537,7 +649,7 @@ async function init() {
       const res = await app.callServerTool({ name: 'get_live_quota', arguments: {} });
       if (res?.structuredContent) render(res.structuredContent);
     } catch (_) {}
-  }, 5000);
+  }, 2500);
 }
 
 init();
