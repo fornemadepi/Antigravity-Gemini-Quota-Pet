@@ -100,7 +100,7 @@ function persistSettings() {
 function getAvailableSprites() {
   const spriteDir = path.join(__dirname, '..', 'assets', 'sprites');
   const map = {};
-  for (const name of ['idle', 'happy', 'low', 'sleep', 'pat', 'wink', 'magic', 'dangling']) {
+  for (const name of ['idle', 'happy', 'low', 'sleep', 'pat', 'wink', 'magic', 'dangling', 'peek']) {
     const file = path.join(spriteDir, `gemini-${name}.png`);
     if (fs.existsSync(file)) {
       map[name] = `../../assets/sprites/gemini-${name}.png`;
