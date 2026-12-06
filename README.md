@@ -6,8 +6,8 @@
 
 # ✦ Antigravity Gemini Quota Pet
 
-**A Cute Heterochromia Gemini Catgirl Companion for Google Antigravity**  
-Real-time **5-Hour Rolling Quota**, **Weekly Quota**, **Live Task Lifecycle Sync** & **Wall-Clinging Edge-Peek** · Runs as both a **Transparent Desktop Floating Pet** and a **Native Antigravity Sidebar Plugin**
+**Gemini 桌宠 · Antigravity 桌宠 | A Cute Heterochromia Gemini Catgirl Desktop Pet & MCP Sidebar Plugin for Google Antigravity**  
+Real-time **5-Hour Rolling Quota**, **Weekly Quota**, **Live Task Lifecycle Sync** & **Wall-Clinging Edge-Peek** · Runs as both a **Transparent Windows Desktop Pet（桌面悬浮宠）** and a **Native Antigravity Sidebar Plugin（侧边栏插件）**
 
 <p align="center">
   <a href="https://github.com/fornemadepi/Antigravity-Gemini-Quota-Pet/tree/zh-CN" title="点击切换为简体中文">
